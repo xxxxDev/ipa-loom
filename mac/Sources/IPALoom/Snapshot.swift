@@ -22,6 +22,9 @@ enum Snapshot {
              {"id":"a2","status":"passed","started":"\(stamp)","ended":"\(stamp)","input_kind":"installed-app",
               "app":{"CFBundleIdentifier":"com.example.beta","CFBundleShortVersionString":"0.9","CFBundleVersion":"7"},
               "output_filename":"Beta Tracker_0.9_loom.ipa","verification":{"plaintext_verified":true}},
+             {"id":"a4","status":"passed","started":"\(stamp)","ended":"\(stamp)","input_kind":"store",
+              "app":{"CFBundleIdentifier":"com.example.notes","CFBundleShortVersionString":"4.2.0","CFBundleVersion":"1"},
+              "output_filename":"Notes Pro_4.2.0_loom.ipa","verification":{"plaintext_verified":true}},
              {"id":"a3","status":"failed","started":"\(stamp)","input_kind":"file",
               "app":{"CFBundleIdentifier":"com.example.weather","CFBundleShortVersionString":"2.1.0","CFBundleVersion":"3"}}]
             """.utf8)

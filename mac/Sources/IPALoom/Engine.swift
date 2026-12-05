@@ -54,6 +54,13 @@ struct Verification: Decodable, Equatable {
     enum CodingKeys: String, CodingKey { case plaintextVerified = "plaintext_verified" }
 }
 
+/// One app in the Library with every decrypted copy of it, the newest version first.
+struct LibraryApp: Identifiable, Equatable {
+    var bundleID: String
+    var copies: [RunRecord]
+    var id: String { bundleID }
+}
+
 /// One run, as the engine records it in `records/<id>.json`.
 struct RunRecord: Decodable, Identifiable, Equatable {
     var id: String

@@ -31,7 +31,7 @@ Apple's Command Line Tools are enough; Xcode is not needed. The build copies the
 | Page | What it shows |
 | --- | --- |
 | Decrypt | Paste an App Store link or App ID, or drop an `.ipa` or an installed `.app`. Shows the run's steps and files, and can cancel it. |
-| Library | Every decrypted app still on disk, with its files and a Show in Finder link. Can ask the App Store for an app's current version and decrypt it when the Library does not hold it yet. |
+| Library | Every decrypted app still on disk, one card for each app: its newest version with its files and a Show in Finder link, then the earlier versions you still hold. Can ask the App Store for an app's current version and decrypt it when the Library does not hold it yet. |
 | Activity | Every run the engine has recorded. |
 | Setup & Health | Whether the engine is ready, where your private data is, and whether a newer release is out. |
 

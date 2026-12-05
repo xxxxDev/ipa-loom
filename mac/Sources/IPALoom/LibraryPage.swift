@@ -5,10 +5,12 @@ struct LibraryPage: View {
     @EnvironmentObject var model: AppModel
     @ViewState private var search = ""
 
-    private var shown: [RunRecord] {
-        let all = model.libraryRecords
+    private var shown: [LibraryApp] {
+        let all = model.libraryApps
         guard !search.isEmpty else { return all }
-        return all.filter { $0.displayName.localizedCaseInsensitiveContains(search) || ($0.app?.bundleID.localizedCaseInsensitiveContains(search) ?? false) }
+        return all.filter { app in
+            app.bundleID.localizedCaseInsensitiveContains(search) || app.copies.contains { $0.displayName.localizedCaseInsensitiveContains(search) }
+        }
     }
 
     var body: some View {
@@ -38,7 +40,7 @@ struct LibraryPage: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 14, alignment: .top)], spacing: 14) {
-                        ForEach(shown) { LibraryCard(record: $0, store: model.store) }
+                        ForEach(shown) { LibraryCard(app: $0, store: model.store) }
                     }
                     .padding(28)
                 }
@@ -50,18 +52,25 @@ struct LibraryPage: View {
     private var summary: String {
         let files = model.libraryRecords.flatMap { [model.output(of: $0), model.encrypted(of: $0)].compactMap { $0 } }
         let bytes = files.reduce(Int64(0)) { $0 + $1.size }
-        let apps = model.libraryRecords.count
+        let apps = model.libraryApps.count
         return "\(apps) \(apps == 1 ? "app" : "apps") · \(files.count) \(files.count == 1 ? "file" : "files") · "
             + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " in your private data folder"
     }
 }
 
+/// One app: its newest decrypted version in full, then every earlier copy still on disk.
 struct LibraryCard: View {
     @EnvironmentObject var model: AppModel
-    var record: RunRecord
+    var app: LibraryApp
     @ObservedObject var store: StoreVersions
+    /// Whether every earlier version is listed, or only the first few.
+    @ViewState private var showsAll = false
+    private static let fewEarlier = 3
+    /// Room for five rows and the edge of a sixth, which shows that the list goes on.
+    private static let listHeight: CGFloat = 300
 
     var body: some View {
+        let record = app.copies[0]
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 12) {
                 LetterTile(name: record.displayName)
@@ -77,9 +86,55 @@ struct LibraryCard: View {
                     missing: record.inputKind == "installed-app" ? "Not available: read from the installed app" : record.inputKind == "file" ? "Your own file, not copied" : "Not kept for this run",
                     encrypted: true)
             FileRow(title: "Decrypted", file: model.output(of: record), missing: "Removed", encrypted: false)
-            if let app = record.app { StoreRow(app: app, state: store.states[app.bundleID]) }
+            if app.copies.count > 1 {
+                Text("Earlier versions").font(.small.weight(.semibold)).foregroundStyle(Palette.muted).padding(.top, 3).padding(.horizontal, 2)
+                let earlier = Array(app.copies.dropFirst())
+                if showsAll, earlier.count > Self.fewEarlier {
+                    // Every earlier version, in a list that scrolls inside the card so the
+                    // card stays the same height however many there are.
+                    ScrollView {
+                        VStack(spacing: 9) { ForEach(earlier) { EarlierRow(record: $0) } }
+                    }
+                    .frame(height: Self.listHeight)
+                } else {
+                    ForEach(earlier.prefix(Self.fewEarlier)) { EarlierRow(record: $0) }
+                }
+                if earlier.count > Self.fewEarlier {
+                    Button(showsAll ? "Show Fewer" : "Show \(earlier.count - Self.fewEarlier) More") { showsAll.toggle() }
+                        .buttonStyle(.link).font(.small).padding(.horizontal, 2)
+                }
+            }
+            if let identity = record.app { StoreRow(app: identity, state: store.states[identity.bundleID]) }
         }
         .glassCard()
+    }
+}
+
+/// An earlier decrypted copy of an app, on one line.
+struct EarlierRow: View {
+    @EnvironmentObject var model: AppModel
+    var record: RunRecord
+
+    var body: some View {
+        let file = model.output(of: record)
+        HStack(spacing: 10) {
+            Image(systemName: "doc.zipper").font(.section).foregroundStyle(Palette.green).frame(width: 26)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Version \(record.app?.version ?? "?")").font(.note)
+                Text([record.startedDate?.shortLabel, file.map { ByteCountFormatter.string(fromByteCount: $0.size, countStyle: .file) }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.small).foregroundStyle(Palette.muted).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let original = model.encrypted(of: record) {
+                Button("Encrypted") { model.reveal(original) }.buttonStyle(.link).font(.small)
+            }
+            if let file {
+                Button("Show in Finder") { model.reveal(file) }.buttonStyle(.link).font(.small)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Palette.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 }
 

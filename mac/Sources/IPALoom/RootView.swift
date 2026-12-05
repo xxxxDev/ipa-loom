@@ -15,7 +15,7 @@ struct RootView: View {
                             Label(page.rawValue, systemImage: page.symbol)
                             Spacer()
                             if page == .library, !model.libraryRecords.isEmpty {
-                                Text("\(model.libraryRecords.count)").font(.small).opacity(0.7)
+                                Text("\(model.libraryApps.count)").font(.small).opacity(0.7)
                             }
                         }
                         .padding(.horizontal, 12).padding(.vertical, 9)

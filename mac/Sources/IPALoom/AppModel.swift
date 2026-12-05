@@ -192,6 +192,24 @@ final class AppModel: ObservableObject {
         records.filter { $0.passed && $0.app != nil && output(of: $0) != nil }
     }
 
+    /// The Library by app: one entry for each bundle identifier, in the order of its latest
+    /// run, holding every decrypted copy still on disk with the newest version first.
+    var libraryApps: [LibraryApp] {
+        var order: [String] = [], copies: [String: [RunRecord]] = [:]
+        for record in libraryRecords {
+            guard let id = record.app?.bundleID else { continue }
+            if copies[id] == nil { order.append(id) }
+            copies[id, default: []].append(record)
+        }
+        return order.map { id in
+            LibraryApp(bundleID: id, copies: (copies[id] ?? []).sorted { a, b in
+                let x = a.app?.version ?? "", y = b.app?.version ?? ""
+                if x != y, StoreLookup.isNewer(x, than: y) != StoreLookup.isNewer(y, than: x) { return StoreLookup.isNewer(x, than: y) }
+                return (a.startedDate ?? .distantPast) > (b.startedDate ?? .distantPast)
+            })
+        }
+    }
+
     func output(of record: RunRecord) -> StoredFile? {
         if sampleFiles, let name = record.outputFilename {
             return StoredFile(url: URL(fileURLWithPath: "/sample/" + name), size: 64_500_000)
