@@ -143,6 +143,24 @@ struct Tag: View {
     }
 }
 
+/// Shows a file in Finder: a folder for a decrypted file, a locked document for a kept
+/// encrypted original. The words are in the tooltip and for VoiceOver.
+struct RevealButton: View {
+    @EnvironmentObject var model: AppModel
+    var file: StoredFile
+    var encrypted = false
+
+    var body: some View {
+        let title = encrypted ? "Show the encrypted original in Finder" : "Show in Finder"
+        Button { model.reveal(file) } label: {
+            Image(systemName: encrypted ? "lock.doc" : "folder").font(.text)
+                .foregroundStyle(encrypted ? Palette.amber : Palette.blue)
+                .frame(width: 30, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(title).accessibilityLabel(title)
+    }
+}
+
 /// One IPA in a card: what it is, its name and size, and a way to find it.
 struct FileRow: View {
     @EnvironmentObject var model: AppModel
@@ -162,7 +180,7 @@ struct FileRow: View {
             }
             Spacer(minLength: 8)
             if let file {
-                Button("Show in Finder") { model.reveal(file) }.buttonStyle(.link).font(.small)
+                RevealButton(file: file)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

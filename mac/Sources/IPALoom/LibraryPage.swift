@@ -127,10 +127,10 @@ struct EarlierRow: View {
             }
             Spacer(minLength: 8)
             if let original = model.encrypted(of: record) {
-                Button("Encrypted") { model.reveal(original) }.buttonStyle(.link).font(.small)
+                RevealButton(file: original, encrypted: true)
             }
             if let file {
-                Button("Show in Finder") { model.reveal(file) }.buttonStyle(.link).font(.small)
+                RevealButton(file: file)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
