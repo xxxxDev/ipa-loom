@@ -16,6 +16,13 @@ struct LibraryPage: View {
             HStack {
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 300)
                 Spacer()
+                if !model.libraryRecords.isEmpty {
+                    Button { Task { await model.store.check(all: model.libraryBundleIDs) } } label: {
+                        Label("Check App Store Versions", systemImage: "arrow.down.app")
+                    }
+                    .secondaryButtonStyle()
+                    .help("Asks the App Store which version of each app it lists now")
+                }
                 Button { model.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }.secondaryButtonStyle()
             }
             .padding(.horizontal, 28).padding(.top, 12)
@@ -31,7 +38,7 @@ struct LibraryPage: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 14, alignment: .top)], spacing: 14) {
-                        ForEach(shown) { LibraryCard(record: $0) }
+                        ForEach(shown) { LibraryCard(record: $0, store: model.store) }
                     }
                     .padding(28)
                 }
@@ -52,6 +59,7 @@ struct LibraryPage: View {
 struct LibraryCard: View {
     @EnvironmentObject var model: AppModel
     var record: RunRecord
+    @ObservedObject var store: StoreVersions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -69,8 +77,59 @@ struct LibraryCard: View {
                     missing: record.inputKind == "installed-app" ? "Not available: read from the installed app" : record.inputKind == "file" ? "Your own file, not copied" : "Not kept for this run",
                     encrypted: true)
             FileRow(title: "Decrypted", file: model.output(of: record), missing: "Removed", encrypted: false)
+            if let app = record.app { StoreRow(app: app, state: store.states[app.bundleID]) }
         }
         .glassCard()
+    }
+}
+
+/// The App Store's current version of a Library app, and a way to decrypt it when the
+/// Library does not hold it yet.
+struct StoreRow: View {
+    @EnvironmentObject var model: AppModel
+    var app: AppIdentity
+    var state: StoreVersions.State?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            switch state {
+            case nil:
+                Spacer(minLength: 0)
+                checkButton("Check App Store Version")
+            case .checking:
+                ProgressView().controlSize(.small)
+                Text("Asking the App Store…").font(.small).foregroundStyle(Palette.muted)
+                Spacer(minLength: 0)
+            case .listed(let listing):
+                if model.isMissing(listing, of: app.bundleID) {
+                    Text("Version \(listing.version) is on the App Store").font(.small).foregroundStyle(Palette.amber).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button("Decrypt \(listing.version)") { model.start(target: listing.appID) }
+                        .primaryButtonStyle().buttonBorderShape(.capsule).controlSize(.small).disabled(!model.canDecrypt)
+                        .help(model.canDecrypt ? "Downloads and decrypts the App Store's current version" : "Available when setup is ready and no other run is in progress")
+                } else {
+                    Text(StoreLookup.isNewer(listing.version, than: app.version)
+                         ? "Version \(listing.version), the App Store's current one, is in your Library"
+                         : "This is the App Store's current version")
+                        .font(.small).foregroundStyle(Palette.muted).lineLimit(1)
+                    Spacer(minLength: 8)
+                    checkButton("Check Again")
+                }
+            case .notListed:
+                Text("Not found on the App Store").font(.small).foregroundStyle(Palette.muted)
+                Spacer(minLength: 8)
+                checkButton("Check Again")
+            case .failed:
+                Text("The App Store could not be reached").font(.small).foregroundStyle(Palette.muted)
+                Spacer(minLength: 8)
+                checkButton("Try Again")
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func checkButton(_ title: String) -> some View {
+        Button(title) { Task { await model.store.check(app.bundleID) } }.buttonStyle(.link).font(.small)
     }
 }
 

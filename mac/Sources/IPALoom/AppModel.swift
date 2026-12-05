@@ -184,6 +184,7 @@ final class AppModel: ObservableObject {
     @Published var setup: SetupSession?
     @Published var installedApps: [InstalledApp] = []
     let updater = Updater()
+    let store = StoreVersions()
     /// Sample data for the layout pictures a debug build draws; never set in the real app.
     var sampleFiles = false
 
@@ -247,6 +248,20 @@ final class AppModel: ObservableObject {
             self?.refresh()
             Task { await self?.checkHealth() }
         }
+    }
+
+    /// Whether a decryption can start now.
+    var canDecrypt: Bool { health == .ready && session?.isRunning != true && setup?.isRunning != true }
+
+    /// The bundle identifiers in the Library, each once, in the Library's order.
+    var libraryBundleIDs: [String] {
+        var seen = Set<String>()
+        return libraryRecords.compactMap { $0.app?.bundleID }.filter { seen.insert($0).inserted }
+    }
+
+    /// Whether the store's version is newer than every copy of that app in the Library.
+    func isMissing(_ listing: StoreListing, of bundleID: String) -> Bool {
+        !libraryRecords.contains { $0.app?.bundleID == bundleID && !StoreLookup.isNewer(listing.version, than: $0.app?.version ?? "") }
     }
 
     func reveal(_ file: StoredFile) {

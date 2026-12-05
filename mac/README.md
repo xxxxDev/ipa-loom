@@ -31,11 +31,13 @@ Apple's Command Line Tools are enough; Xcode is not needed. The build copies the
 | Page | What it shows |
 | --- | --- |
 | Decrypt | Paste an App Store link or App ID, or drop an `.ipa` or an installed `.app`. Shows the run's steps and files, and can cancel it. |
-| Library | Every decrypted app still on disk, with its files and a Show in Finder link. |
+| Library | Every decrypted app still on disk, with its files and a Show in Finder link. Can ask the App Store for an app's current version and decrypt it when the Library does not hold it yet. |
 | Activity | Every run the engine has recorded. |
 | Setup & Health | Whether the engine is ready, where your private data is, and whether a newer release is out. |
 
 An App Store run started from the app also keeps the encrypted download (`--keep-encrypted`), so the Library shows both files. Earlier runs, local files and installed apps have no kept original.
+
+Check App Store Version, on a Library card or for every app at once, asks Apple's public lookup (`itunes.apple.com`) which version it lists now. The request carries the app's bundle identifier and a country (this Mac's region, then the United States store if the app is not listed there), and no account, model or file. It runs only when you ask. The version shown is that store's; the store your account buys from may list a different one. When the store's version is newer than every copy in the Library, Decrypt starts the usual App Store run for it, with the same sign-in and the same limits: an app your account is not entitled to does not download.
 
 First-time setup runs in the app, from Setup & Health: pick the installed app, then answer the Apple sign-in and the Mac administrator password in the app's own forms. The engine's sign-in and system tools still do the asking, on a private terminal the app stands in front of (`scripts/terminal_bridge.py`); the app passes on what you type and saves none of it. The same setup in Terminal stays available.
 
@@ -74,6 +76,7 @@ mac/
     DecryptPage.swift     link field, drop area and the run view
     LibraryPage.swift     Library and Activity
     HealthPage.swift      Setup & Health
+    StoreVersion.swift    asks the App Store for an app's current version
     Update.swift          looks for a newer release
     UpdateInstall.swift   downloads, checks and installs one
     Snapshot.swift        debug only: draws each page to a PNG file

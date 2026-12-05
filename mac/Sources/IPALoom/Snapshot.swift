@@ -55,6 +55,7 @@ enum Snapshot {
             ("decrypt-running", .decrypt, .ready, running),
             ("decrypt-setup", .decrypt, .setupRequired, nil),
             ("library", .library, .ready, nil),
+            ("library-versions", .library, .ready, nil),
             ("activity", .activity, .ready, nil),
             ("health-ready", .health, .ready, nil),
             ("health-setup", .health, .setupRequired, nil),
@@ -79,6 +80,10 @@ enum Snapshot {
                 model.installedApps = name == "health-setup-no-app" ? [] : samples
                 model.setup = name == "health-setup-asking" ? asking : name == "health-setup-admin" ? admin : name == "health-setup-done" ? done : nil
                 model.updater.state = (name == "health-update" ? .available(AvailableUpdate(version: "2026.12.1", page: URL(string: "https://github.com/xxxxDev/ipa-loom/releases/tag/v2026.12.1")!)) : .idle)
+                model.store.states = name == "library-versions" ? [
+                    "com.example.notes": .listed(StoreListing(appID: "123456789", version: "4.4.0")),
+                    "com.example.beta": .listed(StoreListing(appID: "987654321", version: "0.9")),
+                ] : [:]
                 model.page = page
                 model.session = session
                 let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20000, y: 0), size: RootView.size),
