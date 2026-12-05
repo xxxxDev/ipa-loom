@@ -8,7 +8,7 @@ A native window over the same engine the terminal command runs. It starts the en
   <img src="../docs/assets/screens/ipa-loom-app-setup-dark.svg" alt="First setup in the app: choose an installed app, then the tools, Apple sign-in, the administrator password and the model, until IPA Loom is ready; fictional account and apps, sample data, not a real run" width="820">
 </p>
 <p align="center">
-  <img src="../docs/assets/screens/ipa-loom-app-library.png" alt="The Library page with two fictional decrypted apps, each with its encrypted and decrypted file; sample data" width="820">
+  <img src="../docs/assets/screens/ipa-loom-app-library.png" alt="The Library page with two fictional apps, one card each: the newest decrypted version with its files, an earlier version listed under it, folder and delete buttons, and a newer App Store version offered to decrypt; sample data" width="820">
 </p>
 
 The pictures show sample data, drawn by the app itself with fictional apps; no account, model or real IPA was used.
