@@ -53,7 +53,7 @@ The default root is `~/Library/Application Support/IPA Loom/`. An explicit absol
 - `.local/cache/ipatool`: reusable authentication/runtime assets.
 - `.local/models`: private enrollment model.
 - `.setup`: a pending transaction only; `setup.json` is its private summary.
-- `.runtime/runs`: private outputs and logs; `records` holds summaries.
+- `.runtime/runs`: private outputs and logs; `Apps` lists the decrypted outputs by app, as second names for the same files; `records` holds summaries.
 - `diagnostics/last-setup`: only the last failed setup's private logs, when available.
 
 `./ipa-loom.command --check-build` runs downloads, build, tool-version and CLI-contract checks without Apple login, sudo model recovery, or Keychain operations, then removes staging. It stops rather than replacing an existing installation.

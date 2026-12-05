@@ -18,6 +18,7 @@ import uuid
 from runtime import ROOT, CODE_ROOT, safe, ensure
 from runtime import save, now, progress_bar, CLEAR_EOL
 from processes import execute, assert_quiescent, assert_idle, tracked_call
+import shelf
 
 LOCAL = ROOT / '.local'
 STAGE = ROOT / '.setup'
@@ -626,5 +627,10 @@ def setup(target=None, build_only=False, pins=None):
             if first:
                 print('  Your chosen app, decrypted:  '
                       + str(ROOT / '.runtime/runs' / first['run'] / 'output' / first['file']))
+                try:
+                    shelf.link_all()
+                    print('  Your Apps folder:  ' + str(shelf.apps()))
+                except Exception as error:
+                    print('  The Apps folder was not updated: ' + str(error))
             print('  Decrypt another app:  ./ipa-loom.command <App Store link, IPA path, or installed .app>')
     return record.get('seed_store_id')

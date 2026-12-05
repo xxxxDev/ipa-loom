@@ -37,6 +37,13 @@ def safe(path):
     return path
 
 
+def filename_component(value):
+    result = re.sub(r'[/\\:\x00-\x1f\x7f]', '-', str(value)).strip(' .')
+    if not result:
+        raise ValueError('Empty filename component.')
+    return result.encode('utf-8')[:80].decode('utf-8', errors='ignore')
+
+
 def inspect():
     """Validate an existing private root without creating files or changing permissions."""
     safe(ROOT)

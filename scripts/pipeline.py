@@ -15,7 +15,8 @@ import time
 import uuid
 import zipfile
 from urllib.parse import urlparse
-from runtime import safe, save, now, MARKER, progress_bar, CLEAR_EOL
+from runtime import safe, save, now, MARKER, progress_bar, CLEAR_EOL, filename_component
+import shelf
 
 from installed_app import resolve_app, package_app, scan_bundle
 from runtime import ROOT, CODE_ROOT, ensure
@@ -93,11 +94,6 @@ def ipa_info(path):
         p=read_plist(z,mains[0])
         return app_identity(p)
 
-
-def filename_component(value):
-    result=re.sub(r'[/\\:\x00-\x1f\x7f]', '-', str(value)).strip(' .')
-    if not result:raise ValueError('Empty filename component.')
-    return result.encode('utf-8')[:80].decode('utf-8', errors='ignore')
 
 def output_name(path,signature=None):
     if signature is None:
@@ -352,6 +348,13 @@ def main():
             if run.data.get('encrypted_filename'):
                 print('  Encrypted app:  '+str(encrypted))
             print('  plaintext_verified=true; not re-signed or installation-tested.')
+            try:
+                # Still under the data-root lock: also covers outputs from before this folder existed.
+                shelf.link_all();listed=shelf.link(run.data)
+                if listed:print('  In your Apps folder:  '+str(listed))
+            except Exception as error:
+                # The run has passed and its record is saved; this folder is only a listing.
+                print('  The Apps folder was not updated: '+str(error))
 
 if __name__=='__main__':
     try:main()

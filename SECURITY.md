@@ -11,7 +11,7 @@ Apart from the Keychain item, everything it stores lives under the private data 
 | Apple password and token | ipatool's encrypted state |
 | State-unlock key | A non-synchronizing local Keychain item, scoped to the installation and generated at setup |
 | Enrollment model | Private data root; never in the source |
-| Downloaded or decrypted IPA and raw diagnostics | Private run directories; can identify an app or account |
+| Downloaded or decrypted IPA and raw diagnostics | Private run directories, and for decrypted IPAs the `Apps` folder that lists the same files by app; can identify an app or account |
 | Run summaries | Private records |
 | Administrator password | Entered locally for `sudo`; not stored |
 

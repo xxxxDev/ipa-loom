@@ -10,6 +10,7 @@ import sys
 
 from runtime import ROOT, safe, save, now, load_run, directory, ensure
 from processes import assert_quiescent
+import shelf
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
             raise ValueError('stop the tool and finish the run before cleaning')
         target = safe(ROOT / '.runtime' / 'runs' / args.id)
         print(json.dumps(dict(target=str(target), apply=args.apply, preserve=str(report))))
+        still_named = None
         if args.apply:
             if not shutil.rmtree.avoids_symlink_attacks:
                 raise ValueError('this Python lacks safe recursive deletion')
@@ -39,9 +41,22 @@ def main():
             if target.exists():
                 if not stat.S_ISDIR(target.lstat().st_mode):
                     raise ValueError('run target is not a directory')
+                # The Apps folder names the same file; take that name away first.
+                try:
+                    shelf.unlink(data)
+                except Exception as error:
+                    still_named = str(error)
                 shutil.rmtree(target)
+                # An earlier run of the same app and version gets the name back.
+                try:
+                    shelf.link_all()
+                except Exception as error:
+                    print('The Apps folder was not updated: ' + str(error), file=sys.stderr)
             data.update(cleanup='done', cleaned=now())
             save(report, data)
+            if still_named:
+                # The run is gone and its record says so, but the file may live on under Apps.
+                raise ValueError('the run was removed, but its name in the Apps folder was not: ' + still_named)
 
 
 if __name__ == '__main__':

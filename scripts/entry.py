@@ -44,7 +44,7 @@ def maintenance(action, apply=False):
             print('Pending setup recovered')
             return 0
         # Cleanup does not remove the data-root marker or lock inode.
-        names = ['.runtime', 'diagnostics'] if action == '--clean-runs' else ['.local', '.runtime', 'diagnostics', 'records', 'setup.json']
+        names = ['Apps', '.runtime', 'diagnostics'] if action == '--clean-runs' else ['Apps', '.local', '.runtime', 'diagnostics', 'records', 'setup.json']
         print('Removal scope: ' + ', '.join(names))
         print('Root: ' + str(ROOT))
         if not apply:
