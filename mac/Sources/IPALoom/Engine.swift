@@ -12,6 +12,8 @@ enum Paths {
     }()
     static var records: URL { dataRoot.appendingPathComponent("records") }
     static var runs: URL { dataRoot.appendingPathComponent(".runtime/runs") }
+    /// Every decrypted IPA by app, each a second name for a run's output; the engine keeps it.
+    static var apps: URL { dataRoot.appendingPathComponent("Apps") }
 
     /// The folder that holds `scripts/entry.py`: the copy inside the app, or the source
     /// checkout when a debug build runs straight from it.
@@ -147,6 +149,19 @@ enum Store {
         return file(folder.appendingPathComponent(name))
     }
 
+    /// The same file under its app's name in the Apps folder, when the engine listed it there.
+    static func listedCopy(of url: URL) -> URL? {
+        guard let identity = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else { return nil }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: Paths.apps, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders {
+            let listed = folder.appendingPathComponent(url.lastPathComponent)
+            if let other = try? listed.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier, other.isEqual(identity) {
+                return listed
+            }
+        }
+        return nil
+    }
+
     private static func file(_ url: URL) -> StoredFile? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true else { return nil }
@@ -157,11 +172,11 @@ enum Store {
 /// Starting the engine. The app passes a target and reads the result. First setup, which
 /// asks questions, goes through `SetupSession` instead.
 enum Engine {
-    static func process(_ arguments: [String]) -> Process? {
+    static func process(_ arguments: [String], script: String = "entry.py") -> Process? {
         guard let root = Paths.engineRoot else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-B", root.appendingPathComponent("scripts/entry.py").path] + arguments
+        process.arguments = ["-B", root.appendingPathComponent("scripts").appendingPathComponent(script).path] + arguments
         process.currentDirectoryURL = root
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONUNBUFFERED"] = "1"
@@ -171,8 +186,8 @@ enum Engine {
     }
 
     /// Runs a short engine command and returns its exit code and combined output.
-    static func capture(_ arguments: [String]) async -> (code: Int32, output: String)? {
-        guard let process = process(arguments) else { return nil }
+    static func capture(_ arguments: [String], script: String = "entry.py") async -> (code: Int32, output: String)? {
+        guard let process = process(arguments, script: script) else { return nil }
         return await run(process)
     }
 

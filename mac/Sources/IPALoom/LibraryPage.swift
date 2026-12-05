@@ -85,7 +85,8 @@ struct LibraryCard: View {
             FileRow(title: "Encrypted (original)", file: model.encrypted(of: record),
                     missing: record.inputKind == "installed-app" ? "Not available: read from the installed app" : record.inputKind == "file" ? "Your own file, not copied" : "Not kept for this run",
                     encrypted: true)
-            FileRow(title: "Decrypted", file: model.output(of: record), missing: "Removed", encrypted: false)
+            FileRow(title: "Decrypted", file: model.output(of: record), missing: "Removed", encrypted: false,
+                    delete: { model.delete(record) })
             if app.copies.count > 1 {
                 Text("Earlier versions").font(.small.weight(.semibold)).foregroundStyle(Palette.muted).padding(.top, 3).padding(.horizontal, 2)
                 let earlier = Array(app.copies.dropFirst())
@@ -131,6 +132,7 @@ struct EarlierRow: View {
             }
             if let file {
                 RevealButton(file: file)
+                DeleteButton { model.delete(record) }
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

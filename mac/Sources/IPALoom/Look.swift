@@ -161,6 +161,22 @@ struct RevealButton: View {
     }
 }
 
+/// Deletes one decrypted version, after the model asks.
+struct DeleteButton: View {
+    @EnvironmentObject var model: AppModel
+    var action: () -> Void
+
+    var body: some View {
+        let busy = model.session?.isRunning == true || model.setup?.isRunning == true
+        Button(action: action) {
+            Image(systemName: "trash").font(.text).foregroundStyle(Palette.muted)
+                .frame(width: 30, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(busy)
+        .help(busy ? "Available when no run is in progress" : "Delete this version").accessibilityLabel("Delete this version")
+    }
+}
+
 /// One IPA in a card: what it is, its name and size, and a way to find it.
 struct FileRow: View {
     @EnvironmentObject var model: AppModel
@@ -168,6 +184,8 @@ struct FileRow: View {
     var file: StoredFile?
     var missing: String
     var encrypted: Bool
+    /// Deletes the run this file belongs to; rows that only show a file leave it out.
+    var delete: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -181,6 +199,7 @@ struct FileRow: View {
             Spacer(minLength: 8)
             if let file {
                 RevealButton(file: file)
+                if let delete { DeleteButton(action: delete) }
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)

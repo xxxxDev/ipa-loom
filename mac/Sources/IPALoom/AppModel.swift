@@ -282,8 +282,33 @@ final class AppModel: ObservableObject {
         !libraryRecords.contains { $0.app?.bundleID == bundleID && !StoreLookup.isNewer(listing.version, than: $0.app?.version ?? "") }
     }
 
+    /// Shows a file in Finder, in the Apps folder when it is listed there.
     func reveal(_ file: StoredFile) {
-        NSWorkspace.shared.activateFileViewerSelecting([file.url])
+        NSWorkspace.shared.activateFileViewerSelecting([Store.listedCopy(of: file.url) ?? file.url])
+    }
+
+    /// Asks first, then has the engine remove one run's files: the decrypted IPA, its name in
+    /// the Apps folder, a kept encrypted original and the run's private logs. The run stays
+    /// in Activity.
+    func delete(_ record: RunRecord) {
+        guard session?.isRunning != true, setup?.isRunning != true else { return }
+        let ask = NSAlert()
+        ask.alertStyle = .warning
+        ask.messageText = "Delete \(record.displayName) \(record.app?.version ?? "")?"
+        ask.informativeText = "This removes the decrypted IPA from this Mac, and the same run's encrypted original and private logs. Its entry stays in Activity. This cannot be undone."
+        ask.addButton(withTitle: "Delete").hasDestructiveAction = true
+        ask.addButton(withTitle: "Cancel")
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            let result = await Engine.capture([record.id, "--apply"], script: "clean_run.py")
+            refresh()
+            if result?.code != 0 {
+                let failed = NSAlert()
+                failed.messageText = "Deleting did not finish"
+                failed.informativeText = result?.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? "The engine could not be started."
+                failed.runModal()
+            }
+        }
     }
 
     func showDataFolder() {
