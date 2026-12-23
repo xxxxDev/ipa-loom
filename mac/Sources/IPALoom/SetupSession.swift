@@ -39,6 +39,10 @@ enum InstalledApps {
 struct TerminalText {
     private(set) var lines: [String] = []
     private(set) var current = ""
+    /// Whether any finished line said "Recovery required", and the last "Stopped: " reason:
+    /// noted as lines finish, so dropping old lines from `lines` cannot lose them.
+    private(set) var recoveryRequired = false
+    private(set) var lastStop: String?
     private var pending = Data()
     private var afterReturn = false
     private var escape: String?
@@ -82,6 +86,8 @@ struct TerminalText {
             switch character {
             case "\u{1B}": escape = ""
             case "\n":
+                if current.contains("Recovery required") { recoveryRequired = true }
+                if current.hasPrefix("Stopped: ") { lastStop = String(current.dropFirst(9)) }
                 lines.append(current)
                 if lines.count > 400 { lines.removeFirst(lines.count - 400) }
                 current = ""
@@ -100,12 +106,31 @@ struct TerminalText {
 /// when the engine's tools ask (Apple sign-in, the administrator password). It keeps nothing.
 @MainActor
 final class SetupSession: ObservableObject {
-    enum State: Equatable { case running, passed, failed(String), cancelled }
+    typealias State = RunState
     static let phases = ["Prepare tools", "Choose an app", "Sign in to Apple",
                          "Build the model", "Verify and finish"]
 
     let app: InstalledApp
+    /// This setup's label, which the engine writes into its journal and its first record.
+    let request = Request.new()
     @Published var state: State = .running
+    /// What is known about the chosen app's decrypted IPA, the first result. Setup can end
+    /// ready without it.
+    @Published var firstApp: FirstApp = .unconfirmed(listed: false)
+    /// Whether this setup's own journal recorded the verified model.
+    @Published var modelVerified = false
+    /// Whether the first result was saved, as the journal, its record and the file agree.
+    var firstAppSaved: Bool { firstApp == .saved }
+
+    /// What the page says once setup has ended.
+    var resultText: String {
+        switch state {
+        case .running: return status
+        case .passed: return SetupOutcome.message(app: app.name, first: firstApp, verified: modelVerified)
+        case .cancelled: return SetupOutcome.cancelledClean
+        case .failed(let reason): return reason
+        }
+    }
     @Published var phase = 0
     @Published var text = TerminalText()
     /// What the engine's tool is asking, while it waits for a typed answer.
@@ -187,6 +212,7 @@ final class SetupSession: ObservableObject {
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONUNBUFFERED"] = "1"
         environment["TERM"] = "dumb"
+        environment["IPA_LOOM_REQUEST"] = request
         process.environment = environment
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin
@@ -323,15 +349,45 @@ final class SetupSession: ObservableObject {
         stopping = false
         input = nil
         process = nil
-        if text.lines.contains(where: { $0.contains("Recovery required") }) {
+        if text.recoveryRequired || text.current.contains("Recovery required") {
             state = .failed("Setup was interrupted while a system tool was working, so its files were kept for inspection. See \"Setup was interrupted\" in docs/OPERATIONS.md before trying again.")
         } else if code == 0 {
-            phase = SetupSession.phases.count + 1
-            state = .passed
+            // Exit 0 alone is not a ready installation: ask the engine's own check, then read
+            // what this setup's journal, its records and the files bear out.
+            // The check is bounded in time, and only its whole ready answer counts as ready
+            // (`HealthReading.read`). The first app is judged apart from it.
+            Task { @MainActor in
+                let reading = await Engine.doctor()
+                let journal = Store.setupJournal()
+                let listing = Store.listRecords()
+                firstApp = SetupOutcome.firstApp(journal: journal, request: request, records: listing.records,
+                                                 outputExists: { Store.deliveredOutput(of: $0) != nil },
+                                                 inLibrary: { Store.output(of: $0) != nil }, complete: listing.problems.isEmpty)
+                if reading?.health == .ready {
+                    modelVerified = SetupOutcome.verified(journal: journal, request: request)
+                    phase = SetupSession.phases.count + 1
+                    state = .passed
+                } else {
+                    state = .failed(SetupOutcome.notReady(reading, app: app.name, first: firstApp))
+                }
+                onFinish?()
+                onFinish = nil
+            }
+            return
         } else if cancelRequested {
-            state = .cancelled
+            // Cancelled is what was asked; what it left is read from the data folder, and a
+            // place that could not be looked at is not taken as empty.
+            var seen: [Bool] = [], unlooked: String?
+            for name in [".setup", ".local"] {
+                switch Store.entry([name]) {
+                case .found: seen.append(true)
+                case .absent: seen.append(false)
+                case .unreadable(let why): seen.append(false); unlooked = unlooked ?? why
+                }
+            }
+            state = SetupOutcome.cancelled(staged: seen[0], installed: seen[1], unlooked: unlooked)
         } else {
-            let stopped = text.lines.last { $0.hasPrefix("Stopped: ") }.map { String($0.dropFirst(9)) }
+            let stopped = text.current.hasPrefix("Stopped: ") ? String(text.current.dropFirst(9)) : text.lastStop
             state = .failed(stopped ?? "Setup stopped with exit code \(code).")
         }
         onFinish?()

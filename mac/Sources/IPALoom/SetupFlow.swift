@@ -177,7 +177,7 @@ struct SetupRunView: View {
                 LetterTile(name: setup.app.name, size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(heading).font(.pageTitle.bold())
-                    Text((setup.state == .passed ? "Model built from " : "Building the model from ") + "\(setup.app.name) \(setup.app.version)")
+                    Text((setup.state != .passed ? "Building the model from " : setup.modelVerified ? "Model built from " : "Set up with ") + "\(setup.app.name) \(setup.app.version)")
                         .font(.note).foregroundStyle(Palette.muted)
                 }
                 Spacer()
@@ -222,15 +222,15 @@ struct SetupRunView: View {
     private var message: String {
         switch setup.state {
         case .running: return setup.stopping ? "Stopping at the next question. " + setup.status : setup.status
-        case .passed: return "The model is verified. \(setup.app.name) is in your Library as the first decrypted app."
-        case .cancelled: return "Nothing was installed. You can start again when you are ready."
+        case .passed: return setup.resultText
+        case .cancelled: return SetupOutcome.cancelledClean
         case .failed(let reason): return reason
         }
     }
     private var messageColor: Color {
         switch setup.state {
         case .running: return Palette.muted
-        case .passed: return Palette.green
+        case .passed: return setup.firstAppSaved ? Palette.green : Palette.amber
         case .cancelled: return Palette.amber
         case .failed: return Palette.red
         }

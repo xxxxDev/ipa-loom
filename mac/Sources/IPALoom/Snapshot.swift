@@ -51,6 +51,8 @@ enum Snapshot {
         admin.echo = false
         let done = SetupSession(app: samples[0])
         done.phase = 6
+        done.firstApp = .saved
+        done.modelVerified = true
         done.state = .passed
 
         let shots: [(String, Page, Health, RunSession?)] = [

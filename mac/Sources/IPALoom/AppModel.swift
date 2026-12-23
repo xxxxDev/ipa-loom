@@ -25,16 +25,27 @@ struct StepItem: Identifiable {
 /// One decryption started from the app: the engine process and what it has recorded so far.
 @MainActor
 final class RunSession: ObservableObject {
-    enum State: Equatable { case running, passed, failed(String), cancelled }
+    typealias State = RunState
 
     let target: String
     let kind: TargetKind
+    /// This run's label: the engine writes it into the one record this invocation creates.
+    let request = Request.new()
     @Published var state: State = .running
     @Published var record: RunRecord?
     @Published var log: [String] = []
 
+    /// How long after the engine exits the app goes on reading its output (`Engine.drainLimit`).
+    static let drainLimit = Engine.drainLimit
+
     private var process: Process?
-    private var known: Set<String> = []
+    /// The records and run folders there before this run started; nil when that folder could
+    /// not be listed then, so every one found later counts as possibly this run's.
+    private var known: Set<String>?
+    private var knownRuns: Set<String>?
+    /// What the engine printed that bears on the result: its stop reasons and its warnings about
+    /// kept files or unsettled tools, kept as they arrive, apart from the log the page shows.
+    private var notes: [String] = []
     private var timer: Timer?
     private var cancelRequested = false
     private var onFinish: (() -> Void)?
@@ -53,29 +64,43 @@ final class RunSession: ObservableObject {
     }
 
     func start(suffix: String?, onFinish: @escaping () -> Void) {
-        var arguments = [target]
-        // Only an App Store download has an encrypted original the user does not already hold.
-        if kind == .store { arguments.append("--keep-encrypted") }
-        if let suffix, !suffix.isEmpty { arguments += ["--suffix", suffix] }
-        guard let process = Engine.process(arguments) else {
+        guard let arguments = RunArguments.make(target: target, kind: kind, suffix: suffix) else {
+            state = .failed(RunArguments.refusal)
+            return
+        }
+        guard let process = Engine.process(arguments, request: request) else {
             state = .failed("The engine is missing from this app.")
             return
         }
         self.onFinish = onFinish
-        known = Store.recordIDs()
+        known = Store.recordNames().known
+        knownRuns = Store.names([".runtime", "runs"]).known
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output
+        let buffer = OutputBuffer()
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let text = String(decoding: handle.availableData, as: UTF8.self)
-            guard !text.isEmpty else { return }
-            Task { @MainActor in self?.append(text) }
+            let data = handle.availableData
+            buffer.add(data)
+            if data.isEmpty { handle.readabilityHandler = nil }
+            Task { @MainActor in _ = self?.drain(buffer) }
         }
         process.terminationHandler = { [weak self] finished in
             let code = finished.terminationStatus
             Task { @MainActor in
+                // The last lines, the reason for a stop among them, can arrive after the exit.
+                // Read until the output ends, but not without end: a tool that lingers can
+                // hold it open, and the run still has to be closed.
+                let deadline = ContinuousClock.now + RunSession.drainLimit
+                var complete = false
+                while let session = self {
+                    complete = session.drain(buffer)
+                    if complete || ContinuousClock.now >= deadline { break }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
                 output.fileHandleForReading.readabilityHandler = nil
-                self?.finish(code: code)
+                _ = self?.drain(buffer, all: true)
+                self?.finish(code: code, outputComplete: complete)
             }
         }
         do { try process.run() } catch {
@@ -99,10 +124,23 @@ final class RunSession: ObservableObject {
         line.range(of: #"^\S+\s+\d{1,3}%"#, options: .regularExpression) != nil
     }
 
+    /// Moves what has arrived into the log. Returns whether the output has ended.
+    private func drain(_ buffer: OutputBuffer, all: Bool = false) -> Bool {
+        var (text, ended) = buffer.take(all: all)
+        // Once the output has ended, its last line is finished even without a line end.
+        if ended, !all { text += buffer.take(all: true).text }
+        if !text.isEmpty { append(text) }
+        return ended
+    }
+
     private func append(_ text: String) {
         for line in text.split(whereSeparator: \.isNewline) {
             let clean = line.trimmingCharacters(in: .whitespaces)
             guard !clean.isEmpty else { continue }
+            if clean.hasPrefix("Stopped: ") || RunOutcome.warnsOfKeptFiles(clean) {
+                notes.append(clean)
+                if notes.count > 50 { notes.removeFirst(notes.count - 50) }
+            }
             // A progress line the tool redraws in place replaces its earlier reading.
             if let last = log.last, RunSession.isProgress(clean), RunSession.isProgress(last),
                clean.prefix(while: { $0 != " " }) == last.prefix(while: { $0 != " " }) {
@@ -114,29 +152,83 @@ final class RunSession: ObservableObject {
         if log.count > 400 { log.removeFirst(log.count - 400) }
     }
 
-    /// The engine writes its record as it goes; the newest one that was not there before
-    /// this run started is this run's.
+    /// The engine writes its record as it goes. This run's record is the one that carries
+    /// this run's label, never merely a record that was not there before.
     private func poll() {
         if record == nil {
-            guard let id = Store.recordIDs().subtracting(known).first else { return }
-            record = Store.record(id)
-        } else if let id = record?.id, let fresh = Store.record(id), fresh != record {
+            guard case .found(let ids) = Store.recordNames() else { return }
+            for id in ids.subtracting(known ?? []) {
+                guard let candidate = Store.record(id) else { continue }
+                if candidate.request == request { record = candidate; break }
+                known?.insert(id)
+            }
+        } else if let id = record?.id, let fresh = Store.record(id), fresh.request == request, fresh != record {
             record = fresh
         }
     }
 
-    private func finish(code: Int32) {
+    private func finish(code: Int32, outputComplete: Bool) {
         timer?.invalidate()
         timer = nil
-        poll()
-        if code == 0 {
-            state = .passed
-        } else if cancelRequested {
-            state = .cancelled
-        } else {
-            let stopped = log.last { $0.hasPrefix("Stopped: ") }.map { String($0.dropFirst(9)) }
-            state = .failed(stopped ?? "The engine stopped with exit code \(code).")
+        // What polling showed was progress. The result is decided from the disk as it is now:
+        // the record with this run's label, read again, or none; the folders that would show a
+        // run; and what is left in the run's own folder. Could not look is never nothing there.
+        let seen = record?.id
+        var final: RunRecord?
+        var unlooked: [String] = []
+        var others = Set<String>(), unreadable = false
+        switch Store.recordNames() {
+        case .unreadable(let why): unlooked.append(why)
+        case .absent: break
+        case .found(let ids):
+            for id in ids.subtracting(known ?? []).sorted() where id != seen {
+                switch Store.readRecord(id) {
+                case .found(let candidate) where candidate.request == request: if seen == nil, final == nil { final = candidate }
+                case .found: others.insert(id)
+                case .unreadable: unreadable = true
+                case .absent: break
+                }
+            }
         }
+        if let seen {
+            switch Store.readRecord(seen) {
+            case .found(let fresh) where fresh.request == request: final = fresh
+            case .unreadable(let why): unlooked.append(why)
+            default: break
+            }
+        }
+        if let final { record = final }
+        switch Store.names([".runtime", "runs"]) {
+        case .unreadable(let why): unlooked.append(why)
+        case .absent: break
+        case .found(let runs):
+            let mine = Set([final?.id, seen].compactMap { $0 })
+            if final == nil, !runs.subtracting(knownRuns ?? []).subtracting(others).subtracting(mine).isEmpty { unreadable = true }
+        }
+        let id = final?.id ?? seen
+        let folder = id.map { Paths.runs.appendingPathComponent($0).path } ?? Paths.runs.path
+        // What stands against a clean up in the run's own folder, as seen on disk.
+        var leftover: String? = unlooked.first
+        if let id, leftover == nil {
+            switch Store.leftovers(of: id) {
+            case .found(let names) where !names.isEmpty: leftover = "Its working files are still there: " + names.joined(separator: ", ")
+            case .unreadable(let why): leftover = why
+            default: break
+            }
+        }
+        // The output is checked as late as it can be, by the rule for a run just finished
+        // (the very file the record wrote down, not empty); the record is read once more
+        // afterwards and has to be unchanged.
+        var outputExists = false
+        if let final, Store.deliveredOutput(of: final) != nil {
+            outputExists = Store.record(final.id) == final
+        }
+        if !outputComplete { log.append(RunOutcome.outputCutShort) }
+        // Exit 0 says the engine finished, not that this request produced a file.
+        state = RunOutcome.decide(code: code, cancelRequested: cancelRequested, record: final,
+                                  outputExists: outputExists, log: notes,
+                                  recordSeen: seen != nil, outputComplete: outputComplete,
+                                  unreadable: unreadable || !unlooked.isEmpty, folder: folder, leftover: leftover)
         onFinish?()
     }
 
@@ -179,7 +271,14 @@ final class AppModel: ObservableObject {
     @Published var page: Page = .decrypt
     @Published var health: Health = .checking
     @Published var healthDetail = ""
+    /// Why the engine would refuse to clean up an unfinished setup, when its check says so.
+    @Published var setupBlocked: String?
+    /// Why the last Clean Up did not finish. Cleared by the next check the user asks for.
+    @Published var recoveryProblem: String?
     @Published var records: [RunRecord] = []
+    /// What could not be read when the records were last listed: the records folder or a
+    /// record. The Library and Activity say so rather than look empty or complete.
+    @Published var recordProblems: [String] = []
     @Published var session: RunSession?
     @Published var setup: SetupSession?
     @Published var installedApps: [InstalledApp] = []
@@ -188,8 +287,26 @@ final class AppModel: ObservableObject {
     /// Sample data for the layout pictures a debug build draws; never set in the real app.
     var sampleFiles = false
 
+    /// The Library: the records that `Store.listed` accepts, with the output `Store.lookOutput`
+    /// confirms (the same file checks a finished run needs to be called done).
     var libraryRecords: [RunRecord] {
-        records.filter { $0.passed && $0.app != nil && output(of: $0) != nil }
+        records.filter { Store.listed($0, outputConfirmed: output(of: $0) != nil) }
+    }
+
+    /// What keeps the Library from being known to be complete: records that could not be read,
+    /// passed runs whose record contradicts itself, and passed runs whose output could not be
+    /// confirmed.
+    var libraryProblems: [String] {
+        if sampleFiles { return [] }
+        return recordProblems + records.compactMap { record in
+            guard record.passed, record.app != nil else { return nil }
+            if !record.settledPass {
+                return Paths.records.appendingPathComponent(record.id + ".json").path
+                    + " says passed, but also that the run did not finish cleanly"
+            }
+            guard case .unreadable(let why) = Store.lookOutput(of: record) else { return nil }
+            return why
+        }
     }
 
     /// The Library by app: one entry for each bundle identifier, in the order of its latest
@@ -234,26 +351,19 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
-        records = Store.records()
+        (records, recordProblems) = Store.listRecords()
     }
 
     func checkHealth() async {
         health = .checking
+        setupBlocked = nil
+        recoveryProblem = nil
         guard Paths.engineRoot != nil else { health = .engineMissing; return }
         guard await Engine.developerToolsInstalled() else { health = .toolsMissing; return }
-        guard let result = await Engine.capture(["--doctor"]) else { health = .engineMissing; return }
-        let lines = result.output.split(whereSeparator: \.isNewline).map(String.init)
-        healthDetail = lines.joined(separator: "\n")
-        if result.code == 0 {
-            health = .ready
-        } else if lines.first?.hasPrefix("Pending setup") == true {
-            health = .pendingSetup
-        } else if lines.first == "Setup required" {
-            health = .setupRequired
-        } else {
-            let message = lines.first { $0.hasPrefix("Stopped: ") }.map { String($0.dropFirst(9)) } ?? lines.first
-            health = .problem(message ?? "The check stopped with exit code \(result.code).")
-        }
+        guard let reading = await Engine.doctor() else { health = .engineMissing; return }
+        healthDetail = reading.detail
+        setupBlocked = reading.blocked
+        health = reading.health
     }
 
     func start(target: String) {
@@ -320,10 +430,10 @@ final class AppModel: ObservableObject {
         health = .checking
         let result = await Engine.capture(["--recover"])
         await checkHealth()
-        if let result, result.code != 0, case .problem = health {
-            let lines = result.output.split(whereSeparator: \.isNewline).map(String.init)
-            if let stopped = lines.last(where: { $0.hasPrefix("Stopped: ") }) { health = .problem(String(stopped.dropFirst(9))) }
-        }
+        // The check that follows only says a setup is still pending; keep why this stopped.
+        recoveryProblem = Recovery.problem(result)
+        // When the check itself reports a problem, the reason clean up gave is the one to show.
+        if let reason = recoveryProblem, case .problem = health { health = .problem(reason) }
     }
 
     func findInstalledApps() {

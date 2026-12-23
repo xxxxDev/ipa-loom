@@ -29,10 +29,19 @@ struct LibraryPage: View {
             }
             .padding(.horizontal, 28).padding(.top, 12)
 
+            let problems = model.libraryProblems
+            if !problems.isEmpty {
+                // Could not look is not nothing there: say what the Library may be missing.
+                Text("The Library may be incomplete. Not confirmed: " + problems.prefix(3).joined(separator: "; ")
+                     + (problems.count > 3 ? "; and \(problems.count - 3) more." : ""))
+                    .font(.small).foregroundStyle(Palette.amber).lineLimit(4)
+                    .padding(.horizontal, 28).padding(.top, 8)
+            }
+
             if model.libraryRecords.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "square.grid.2x2").font(.system(size: 34)).foregroundStyle(Palette.muted)
-                    Text("No decrypted apps yet").font(.heading)
+                    Text(problems.isEmpty ? "No decrypted apps yet" : "No confirmed decrypted apps").font(.heading)
                     Text("Apps you decrypt appear here with their files.").foregroundStyle(Palette.muted)
                     Button("Decrypt an App") { model.page = .decrypt }.primaryButtonStyle().padding(.top, 4)
                 }
@@ -196,7 +205,8 @@ struct ActivityPage: View {
 
     var body: some View {
         if model.records.isEmpty {
-            Text("No runs yet").foregroundStyle(Palette.muted).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Text(model.recordProblems.isEmpty ? "No runs yet" : "The runs could not be read: " + model.recordProblems.joined(separator: "; "))
+                .foregroundStyle(model.recordProblems.isEmpty ? Palette.muted : Palette.amber).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(spacing: 0) {

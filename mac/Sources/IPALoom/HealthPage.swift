@@ -19,7 +19,8 @@ struct HealthPage: View {
                             Text(explanation).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        if model.health == .pendingSetup {
+                        if model.health == .pendingSetup,
+                           Recovery.offersCleanUp(problem: model.recoveryProblem, blocked: model.setupBlocked) {
                             Button("Clean Up") { Task { await model.recoverSetup() } }.primaryButtonStyle()
                         }
                         Button("Check Again") { Task { await model.checkHealth() } }.secondaryButtonStyle()
@@ -93,7 +94,7 @@ struct HealthPage: View {
         case .ready: return "Your tools and model are verified."
         case .checking: return "Reading the setup on this Mac."
         case .setupRequired: return "IPA Loom has not been set up on this Mac yet."
-        case .pendingSetup: return "Clean up what it left behind, then start setup again. Nothing from it is in use."
+        case .pendingSetup: return Recovery.explanation(problem: model.recoveryProblem, blocked: model.setupBlocked)
         case .toolsMissing: return "Install Apple's Command Line Tools (run xcode-select --install in Terminal), then check again."
         case .engineMissing: return "This copy of the app was built without the engine. Build it again with mac/build-app.sh."
         case .problem(let message): return message

@@ -187,7 +187,7 @@ struct RunView: View {
         switch session.state {
         case .running: return session.steps.first { $0.state == .running }?.title ?? "Starting"
         case .passed: return "Done. The decrypted app passed verification and is in your Library."
-        case .cancelled: return "Cancelled. The engine cleaned up its run."
+        case .cancelled: return RunOutcome.cancelled(hadRun: session.record != nil)
         case .failed(let message): return message
         }
     }
