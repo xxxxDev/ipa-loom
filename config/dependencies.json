@@ -1,7 +1,7 @@
 {
   "go": {
-    "url": "https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz",
-    "sha256": "91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4"
+    "url": "https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz",
+    "sha256": "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0"
   },
   "ipatool": {
     "url": "https://api.github.com/repos/majd/ipatool/tarball/3e84853e2e5d60540a5022b64895d496910144eb",
