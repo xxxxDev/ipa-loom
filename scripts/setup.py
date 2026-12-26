@@ -194,6 +194,27 @@ def unpack(archive, destination):
 TOTAL_PHASES = 5
 
 
+class StepFailed(RuntimeError):
+    """A tool of one setup step ended with an exit code that is not 0. The step is kept, so
+    that what is said afterwards can depend on which step it was."""
+
+    def __init__(self, stage, code):
+        super().__init__(stage + ' failed (exit ' + str(code) + ').')
+        self.stage = stage
+
+
+# Said after the sign-in tool failed and the unfinished setup was rolled back. The tool talks
+# to the terminal itself: setup sees its exit code and nothing of what it printed (and does
+# not read it, since a password and a code are typed there), so this cannot say why it
+# failed. It names the one failure that waiting cures, as a condition.
+SIGN_IN_AGAIN = (' The sign-in tool gave its own reason in the lines before this one. If that reason says that Apple '
+                 'answered HTTP 503 while this Mac was being registered for the sign-in (for example "anisette '
+                 'provisioning returned HTTP 503"), Apple\'s service was unavailable for the moment: wait a few minutes, '
+                 'then start setup again with the same command. For any other reason, put that right first. Either way '
+                 'the unfinished setup was rolled back and nothing was installed, so setup starts again from the '
+                 'beginning. Nothing is tried again by itself.')
+
+
 def phase(n, title, needs=None):
     """Announce a numbered setup phase; needs marks that this phase asks you for input."""
     print('\n[' + str(n) + '/' + str(TOTAL_PHASES) + '] ' + title, flush=True)
@@ -247,7 +268,7 @@ def run(stage, command, env, record, *, secret=None, interactive=False, cwd=None
                            pass_fds=() if reader is None else (reader,),
                            progress=None if interactive else progress)
         if code:
-            raise RuntimeError(stage + ' failed (exit ' + str(code) + ').')
+            raise StepFailed(stage, code)
     finally:
         # Clean up and record the step first, so a failed terminal write never leaks the pipe.
         if reader is not None:
@@ -1246,6 +1267,7 @@ def setup(target=None, build_only=False, pins=None, request=None):
         for name in ('DEV_IPA_PASSPHRASE_FD', 'GOFLAGS', 'GOROOT', 'GOCACHEPROG', 'GONOSUMDB', 'GONOPROXY', 'GOPRIVATE'):
             env.pop(name, None)
         env['TMPDIR'] = str(STAGE / 'tmp')
+        failure = None
         try:
             local, config = build(record, env, pins)
             if build_only:
@@ -1254,6 +1276,7 @@ def setup(target=None, build_only=False, pins=None, request=None):
             else:
                 initialize(record, env, local, config, target, request)
         except BaseException as exc:
+            failure = exc
             record.update(status='failed', failure_type=type(exc).__name__)
             save(JOURNAL, record)
             raise
@@ -1263,6 +1286,12 @@ def setup(target=None, build_only=False, pins=None, request=None):
                 print('Recovery required: staging preserved', file=sys.stderr)
             else:
                 clean_pending()
+                if isinstance(failure, StepFailed) and failure.stage == 'apple-login' \
+                        and not present(safe(STAGE)) and not present(safe(LOCAL)):
+                    # Only now, with the rollback done and nothing left to recover: running
+                    # the same command again is then all there is to do. Nothing is sent
+                    # again here; the person decides when to try.
+                    failure.args = (str(failure) + SIGN_IN_AGAIN,)
         if build_only:
             print('\n✓ Setup check complete')
         else:
