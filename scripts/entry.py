@@ -882,9 +882,22 @@ def doctor():
     return 0 if configured else 1
 
 
+# What a command that needs the data folder makes when it is missing, a preview included:
+# the folder itself (with the folders above it), its marker, its lock file and the empty
+# folder for summaries.
+OWN_ITEMS = (('.ipa-loom-data', 'its marker'), ('.lab.lock', 'its lock file'), ('records', 'the empty folder'))
+
+
 def maintenance(action, apply=False):
     if action == '--doctor':
         return doctor()
+    # Before anything is made: what the data folder already held (None: there was none). A
+    # data folder that cannot be listed stops the command here, as it does at every later
+    # look: a look that fails is an obstacle, never an absence.
+    try:
+        had = set(os.listdir(ROOT))
+    except FileNotFoundError:
+        had = None
     ensure()
     with locked(ROOT):
         # The receipt is read whole and held against the installation before anything else.
@@ -940,17 +953,33 @@ def maintenance(action, apply=False):
                                    'did not finish either: run --recover, then --reset --apply again.')
             raise RuntimeError(STAGED)
         installed = present(safe(LOCAL))
+        # What the removal does about the Keychain, decided the way `reset` decides it. A
+        # reset that is continued with the installation still at .local asks first whether
+        # the item is there, and asks for a deletion only when it is. Once the installation
+        # has left .local nothing more is asked. A reset that begins now deletes the item.
+        continued = action == '--reset' and kind in ('current', 'legacy')
+        asks_first = continued and installed and (kind == 'legacy' or previous['phase'] in ('authorize', 'files'))
         print('Removal scope: ' + ', '.join(scope))
-        if action == '--reset' and (installed or (kind == 'current' and previous['phase'] == 'authorize')
-                                    or (kind == 'legacy' and previous.get('keychain_account')
-                                        and not previous.get('keychain_done'))):
+        if action == '--reset' and installed and not continued:
             # What the removal will do, not what has been done: the item is deleted by
             # --apply, before any file, and only if the Keychain agrees.
             print("Also to be deleted, before any file: this installation's Keychain item")
         print('Root: ' + str(ROOT))
         if not apply:
-            if resumed:
-                print('An interrupted reset is waiting: --apply first asks whether its Keychain item is still there.')
+            if asks_first:
+                print("An interrupted reset is waiting: --apply first asks the Keychain whether this installation's "
+                      'item is still there. The item is deleted, before any file, only if the Keychain answers that it '
+                      'is; an item that is already gone is not asked to be deleted again.')
+            elif continued and not installed:
+                print('An interrupted reset is waiting. No installation is at .local, so --apply asks nothing of '
+                      'the Keychain: it only finishes removing what is left.')
+            made = [what + ' ' + name for name, what in OWN_ITEMS if had is None or name not in had]
+            if made:
+                # A preview removes nothing, but it is not without any trace in a folder
+                # that lacked these.
+                print(('The data folder did not exist. This preview made it (with any folder above it that was '
+                       'missing) and, in it, ' if had is None else 'This preview made, in the data folder, what it '
+                       'lacked: ') + ', '.join(made) + '. Nothing was removed.')
             print('Preview only. Add --apply to delete')
             return 0
         if action == '--reset':

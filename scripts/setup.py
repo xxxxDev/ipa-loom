@@ -330,8 +330,10 @@ def roll_back_item(record, account, stage):
     counts. 44 (not there) is written down and nothing is deleted. 0 (there) is followed by
     one deletion, after the stage, its owner mark, its tools and the helper were held
     against what was asked. Any other answer, a refusal or a helper stopped by a signal,
-    leaves the stage in place for the next run, which asks again. Once the item is known to
-    be gone the journal says so, and no later attempt asks anything."""
+    leaves the stage in place for the next run, which asks again. A refusal is said as one:
+    the item was not deleted. A helper stopped by a signal did not answer, so what became
+    of the item is said to be unknown, never that it was or was not deleted. Once the item
+    is known to be gone the journal says so, and no later attempt asks anything."""
     local = STAGE / 'local'
     command = str(local / 'bin' / HELPER)
 
@@ -388,11 +390,18 @@ def roll_back_item(record, account, stage):
             # would have to hold to; the next attempt writes it anew.
             record.pop('stage', None)
             persist()
-        if result.returncode != 0:
-            raise RuntimeError('The Keychain item of the unfinished setup was not deleted: the helper '
-                               + ('answered ' + str(result.returncode) + ' (refused or cancelled)' if result.returncode > 0
-                                  else 'was stopped (signal ' + str(-result.returncode) + ') before it answered')
-                               + '. Nothing was removed; run --recover again: it first asks whether the item is still there.')
+            raise RuntimeError('The Keychain item of the unfinished setup was not deleted: the helper answered '
+                               + str(result.returncode) + ' (refused or cancelled). Nothing was removed; run --recover '
+                               'again: it first asks whether the item is still there.')
+        if result.returncode < 0:
+            # Stopped before it answered: whether the deletion took effect is not known, and
+            # nothing here says that it did or did not. The list written before the request
+            # stays, so the next attempt asks first and removes from that list.
+            raise RuntimeError('The Keychain helper was stopped (signal ' + str(-result.returncode) + ') before it '
+                               'answered, so what became of the Keychain item of the unfinished setup is not known: it '
+                               'may or may not have been deleted. No file of the unfinished setup was removed. Run '
+                               '--recover again: it first asks whether the item is still there, and asks for a deletion '
+                               'only if it is.')
 
 
 def clean_pending():
