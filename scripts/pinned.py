@@ -39,25 +39,45 @@ class Changed(OSError):
 
 
 class Unrestored(OSError):
-    """A folder that this command had opened up did not get the mode back that it had."""
+    """A folder that this command had opened up did not get the mode back that it had, or
+    whether it did could not be found out. The two are said apart."""
 
-    def __init__(self, items, during=None):
-        # items: (path, the mode it had, the mode it has now or None, the error); during:
-        # the error the command was already stopping for when this was found, if any.
-        told = []
+    def __init__(self, items, during=None, beside=()):
+        # items: (path, the mode it had, the mode it was last seen to have after the last
+        # attempt to give it back, or None when no look at it succeeded, the error);
+        # during: the error the command was already stopping for when this was found, if
+        # any; beside: what else went wrong in the same command, in its own words.
+        told, known = [], [now is not None for _, _, now, _ in items]
         for path, was, now, error in items:
-            told.append(path + ' had mode %03o' % was
-                        + (' and now has mode %03o' % now if now is not None else ' and its mode now could not be read')
-                        + ' (' + (getattr(error, 'strerror', None) or str(error)) + '); check it with: ls -ld "' + path
-                        + '", and give the mode back with: chmod %03o "' % was + path + '"')
+            why = ' (' + (getattr(error, 'strerror', None) or str(error)) + '); check it with: ls -ld "' + path + '", and '
+            if now is not None:
+                told.append(path + ' had mode %03o and now has mode %03o' % (was, now) + why
+                            + 'give the mode back with: chmod %03o "' % was + path + '"')
+            else:
+                told.append(path + ' had mode %03o, and whether it has that mode again could not be found out' % was
+                            + why + 'if it does not show that mode, give it back with: chmod %03o "' % was + path + '"')
+        one = len(items) == 1
+        if all(known):
+            lead = ('The permissions of a folder were not put back. It is closed to its owner, this command opened '
+                    'it up, and giving it its mode back failed: ')
+            then = 'Put the mode back, then run the same command again.'
+        elif not any(known):
+            lead = ('Whether the permissions of a folder were put back could not be found out. It is closed to its '
+                    'owner, this command opened it up, and after giving it its mode back that mode could not be read: ')
+            then = 'Check the mode, put it back if it is not the one it had, then run the same command again.'
+        else:
+            lead = ('The permissions of folders were not put back, or whether they were could not be found out. They '
+                    'are closed to their owner, this command opened them up, and giving them their modes back failed '
+                    'or could not be checked: ')
+            then = 'Check each mode, put it back where it is not the one it had, then run the same command again.'
         reason = None if during is None else (str(during) or type(during).__name__)
-        super().__init__('The permissions of a folder were not put back. It is closed to its owner, this command opened '
-                         'it up, and giving it its mode back failed: ' + '; '.join(told) + '. This is about the mode of '
-                         + ('that folder' if len(items) == 1 else 'those folders') + ' only: whatever else was '
-                         'done up to here stands. Put the mode back, then run the same command again.'
+        super().__init__(lead + '; '.join(told) + '. This is about the mode of '
+                         + ('that folder' if one else 'those folders') + ' only: whatever else was '
+                         'done up to here stands. ' + then
                          + ('' if reason is None else ' (This was found while the command was stopping for another '
-                            'reason: ' + reason + ')'))
-        self.items, self.during = list(items), during
+                            'reason: ' + reason + ')')
+                         + ('' if not beside else ' Apart from that, in the same command: ' + ' Also: '.join(beside)))
+        self.items, self.during, self.beside = list(items), during, list(beside)
 
 
 def _unrestored(left):
@@ -67,10 +87,11 @@ def _unrestored(left):
     is lost on the way out. An interruption (Ctrl-C, an exit) stays what it is, so that
     nothing takes it for an ordinary error and goes on: the folders are then said on the
     error output instead."""
-    during = sys.exc_info()[1]
+    during, beside = sys.exc_info()[1], ()
     if isinstance(during, Unrestored):
-        left, during = during.items + [item for item in left if item not in during.items], during.during
-    error = Unrestored(left, during)
+        left, during, beside = (during.items + [item for item in left if item not in during.items], during.during,
+                                during.beside)
+    error = Unrestored(left, during, beside)
     if during is not None and not isinstance(during, Exception):
         print('Warning: ' + str(error), file=sys.stderr, flush=True)
         return
@@ -79,20 +100,24 @@ def _unrestored(left):
 
 def _mode_by_identity(info, was, path):
     """Give the very folder a look found (`info`) the mode it had, by what it is (see
-    _set_mode), and look whether it has it. A failed attempt is made once more. Returns
-    None when it has its mode again or is no longer there, else the item to report."""
+    _set_mode), and look whether it has it. A failed attempt is made once more, and the
+    folder is looked at one last time after that: what counts is the mode it is last seen
+    to have, not that an earlier look failed. Returns None when it has its mode again or is
+    no longer there, else the item to report (its mode None when no look succeeded)."""
     failed, mode = None, None
-    for _ in range(2):
-        try:
-            _set_mode(info, was)
-        except OSError as error:
-            failed = error
+    for attempt in range(3):
+        if attempt < 2:
+            mode = None
+            try:
+                _set_mode(info, was)
+            except OSError as error:
+                failed = failed or error
         try:
             now = os.lstat('/.vol/%d/%d' % (info.st_dev, info.st_ino))
         except FileNotFoundError:
             return None
         except OSError as error:
-            failed, mode = failed or error, None
+            failed = failed or error
             continue
         if key(now) != key(info):
             return None
@@ -154,7 +179,13 @@ class Folder:
 
     def __init__(self, fd, above, name):
         self.fd, self.above, self.name = fd, above, name
-        self.info = os.fstat(fd)
+        try:
+            self.info = os.fstat(fd)
+        except BaseException:
+            # No folder object comes of this, so nothing else would ever close it.
+            self.fd = None
+            os.close(fd)
+            raise
         # The mode this folder had before it was opened up to be looked into, if it was.
         self.was = None
         # Set on the folder that at() or root() hands out: closing it closes the way down too.
@@ -168,34 +199,32 @@ class Folder:
 
     def _mode_back(self):
         """Give this folder the mode it had before it was opened up, through its descriptor:
-        this folder and no other. A failed attempt is made once more, and what counts is
-        the mode the folder then really has. Returns None when it has its mode again, else
-        the error."""
+        this folder and no other. A failed attempt is made once more, and the folder is
+        looked at one last time after that. What counts is the mode it is last seen to
+        have after the last attempt: a look that failed before a later one succeeded does
+        not make a folder that has its mode again one that has not. Returns None when it
+        has its mode again, else the item to report (see Unrestored; its mode None when no
+        look after the last attempt succeeded, so that it is not known)."""
         if self.was is None or self.fd is None:
             return None
-        failed = None
-        for _ in range(2):
+        failed, now = None, None
+        for attempt in range(3):
+            if attempt < 2:
+                now = None
+                try:
+                    os.fchmod(self.fd, self.was)
+                except OSError as error:
+                    failed = failed or error
             try:
-                os.fchmod(self.fd, self.was)
-            except OSError as error:
-                failed = error
-            try:
-                now = os.fstat(self.fd)
+                now = stat.S_IMODE(os.fstat(self.fd).st_mode)
             except OSError as error:
                 failed = failed or error
                 continue
-            if stat.S_IMODE(now.st_mode) == self.was:
+            if now == self.was:
                 self.was = None
                 return None
             failed = failed or OSError('the mode did not change')
-        return failed
-
-    def _unrestored(self, error):
-        try:
-            now = stat.S_IMODE(os.fstat(self.fd).st_mode)
-        except OSError:
-            now = None
-        return (self.path(), self.was, now, error)
+        return (self.path(), self.was, now, failed)
 
     def close(self, also=()):
         """Close this folder; one handed out by at() or root() also closes the folders it
@@ -207,9 +236,9 @@ class Folder:
         folder, left = self, list(also)
         while folder is not None:
             if folder.fd is not None:
-                error = folder._mode_back()
-                if error is not None:
-                    left.append(folder._unrestored(error))
+                item = folder._mode_back()
+                if item is not None:
+                    left.append(item)
                     folder.was = None
                 os.close(folder.fd)
                 folder.fd = None
@@ -255,9 +284,9 @@ class Folder:
         """Give this folder back the mode it had before it was opened up, if it was. When
         that fails the folder is still open and still knows its mode: closing it tries
         once more, and says so if it fails again."""
-        error = self._mode_back()
-        if error is not None:
-            raise Unrestored([self._unrestored(error)])
+        item = self._mode_back()
+        if item is not None:
+            raise Unrestored([item])
 
     def open(self, name, known=None, repair=False):
         """Open a folder inside this one. With `known` (what a look found there) it must be
@@ -301,7 +330,17 @@ class Folder:
             known = seen
         else:
             opened = None
-        child = Folder(fd, self, name)
+        try:
+            child = Folder(fd, self, name)
+        except BaseException:
+            # The folder was opened and could not be looked at through its descriptor (which
+            # is closed by now). If its mode was changed to open it, it goes back, by what
+            # the folder is; the failed look stays the error, and a mode that did not go
+            # back is said with it.
+            left = _mode_by_identity(opened, was, self.path(name)) if was is not None else None
+            if left is not None:
+                _unrestored([left])
+            raise
         try:
             if known is not None and not os.path.samestat(child.info, known):
                 raise Changed(child.path())
@@ -432,19 +471,13 @@ class Folder:
         with the folder gone, it gets back the mode it had."""
         child = self.open(name, info, repair=True)
         try:
-            try:
-                child._empty(expected, path, refuse)
-                child.verify()
-                self._drop(name, True, key(child.info))
-                # The folder is gone: no mode is left to give back when it is closed.
-                child.was = None
-            except BaseException:
-                try:
-                    child.restore()
-                except OSError:
-                    pass
-                raise
+            child._empty(expected, path, refuse)
+            child.verify()
+            self._drop(name, True, key(child.info))
+            # The folder is gone: no mode is left to give back when it is closed.
+            child.was = None
         finally:
+            # Closing gives the folder its mode back, once: no second round of attempts.
             child.close()
 
     def _empty(self, expected, prefix, refuse):
