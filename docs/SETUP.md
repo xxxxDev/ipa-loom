@@ -29,6 +29,8 @@ The administrator password is not stored by Loom. It does not store the Apple pa
 
 Preparation can take time before a verification-code prompt appears. Follow the current stage output; do not start a second copy while the first is working. A build-only check validates tools, not Apple login or model recovery.
 
+If the Apple sign-in step fails, setup stops, rolls the unfinished setup back and installs nothing. The sign-in tool (ipatool) writes its reason to the terminal itself; setup receives only its exit code, does not read what was typed or printed there, and so cannot tell one sign-in failure from another. Its last line therefore gives one conditional hint: if the tool's reason says that Apple answered HTTP 503 while this Mac was being registered for the sign-in (for example `anisette provisioning returned HTTP 503`), Apple's service was unavailable for the moment, and waiting a few minutes before starting setup again with the same command is all there is to do. For any other reason (a wrong password, a refused code, no network), put that right first. Setup never repeats the sign-in or any other step by itself: each attempt is one you start. If the rollback could not finish, the hint is not given; `--doctor` then says `Pending setup: use --recover`, as after any interrupted setup.
+
 ## How setup prepares and activates the installation
 
 1. Require an interactive terminal for first-time account/model initialization before downloading anything. Create a private data directory outside the source tree, mark it as managed by Loom, and acquire the lock shared by setup and routine runs.
