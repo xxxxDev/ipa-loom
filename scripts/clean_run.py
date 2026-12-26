@@ -43,10 +43,19 @@ def strangers(args, data, target, runs, inventory=None, own=None):
     return [str(target / path) for path in shelf.strangers(inside, own, data)]
 
 
-def say_left(paths):
-    for path in paths:
-        print('Still in the Apps folder, and still this removed run\'s file: ' + path + '. It was not made by this '
-              'removal and was kept; it is yours to keep or remove.', file=sys.stderr)
+def say_left(found):
+    """Say every name under Apps the removed run's file still has (shelf.traced). One that
+    was written to since is said as that: it is the same file on disk, and what it holds
+    now is not known to be what the run made."""
+    for path, same in found:
+        if same:
+            print('Still in the Apps folder, and still this removed run\'s file: ' + path + '. It was not made by this '
+                  'removal and was kept; it is yours to keep or remove.', file=sys.stderr)
+        else:
+            print('Still in the Apps folder: ' + path + '. By its file number it is the file this removed run made, '
+                  'but its size or its time of last change is no longer what the run left: it may be that file, '
+                  'changed since, and what it holds now was not checked. It was not made by this removal and was '
+                  'kept; it is yours to keep or remove.', file=sys.stderr)
 
 
 def main():
@@ -122,11 +131,12 @@ def finish(args, report, data, target, runs):
             for note in notes:
                 print(note, file=sys.stderr)
         # Names the removed run's file still had are looked for each time, by what the file
-        # is and not by where it was last seen: one that was renamed or moved deeper into
-        # Apps is still found and still said. The note goes only when no such file is left
-        # anywhere under Apps.
+        # is and not by where it was last seen: one that was renamed, moved deeper into
+        # Apps or written to (made longer or shorter) is still found and still said. The
+        # note goes only when no such file is left anywhere under Apps.
         if 'leftovers' in data or data.get('cleanup_files'):
-            left = shelf.leftovers(data)
+            found = shelf.traced(data)
+            left = [path for path, _ in found]
             if left != data.get('leftovers'):
                 if left:
                     data['leftovers'] = left
@@ -134,7 +144,7 @@ def finish(args, report, data, target, runs):
                     data.pop('leftovers', None)
                     data.pop('cleanup_files', None)
                 save(report, data)
-            say_left(left)
+            say_left(found)
         if data.get('relist'):
             relist(report, data)
         return
@@ -207,7 +217,8 @@ def finish(args, report, data, target, runs):
     data.pop('cleanup_folder', None)
     # Names the file got while the folder was going, or that a person gave it: found by
     # what the file was, reported now and on every later run, and kept.
-    left = shelf.leftovers(data)
+    found = shelf.traced(data)
+    left = [path for path, _ in found]
     data.pop('unlisting', None)
     if left:
         data.update(leftovers=left, listing='kept')
@@ -217,7 +228,7 @@ def finish(args, report, data, target, runs):
     if owed:
         data['relist'] = owed
     save(report, data)
-    say_left(left)
+    say_left(found)
     if owed:
         # An earlier run of the same app and version gets the name back.
         relist(report, data)

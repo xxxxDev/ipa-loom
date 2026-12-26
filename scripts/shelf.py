@@ -7,10 +7,13 @@ encrypted download is never listed in it.
 
 A person may put files of their own there. Nothing here deletes a file because of its name
 or because a record says so. A name is taken away only from the one place the engine itself
-made for an output, which the record wrote down when the output was listed (or, for a
-record of an earlier version, the place worked out from what the record says of the app),
-and only while the run's own output file is still on disk to show that the name is a
-second name of that very file. No place is guessed from how a file name is spelled. Every
+made for an output, which the record wrote down when the output was listed, and only while
+the run's own output file is still on disk to show that the name is a second name of that
+very file. That a name is where the engine would have put it, and is a name of the run's
+file, does not show who made it: a record that wrote no place down, of whatever version,
+has no name of the engine's under Apps. The place worked out from a record says where a
+name is made when none is there, never whose a name is that is there already. No place is
+guessed from how a file name is spelled. Every
 move is one that cannot replace anything, made between folders that are held open and are
 still inside the data root (see pinned), never through a link.
 """
@@ -89,30 +92,28 @@ def _output(data):
     return safe(runtime.ROOT / '.runtime/runs' / run_id) / 'output' / name
 
 
+BAD = object()
+
+
 def _listed_at(data):
     """The place under Apps the engine listed this run's output at, as the record wrote it
-    down when it did: (folder, name), or None."""
-    at = data.get('listed_at')
+    down when it did: (folder, name). None for a record that wrote none down; BAD when the
+    record has the note and it does not say a place."""
+    if 'listed_at' not in data:
+        return None
+    at = data['listed_at']
     if isinstance(at, dict) and _single(at.get('folder')) and _single(at.get('name')):
         return at['folder'], at['name']
-    return None
+    return BAD
 
 
-def _place(data):
-    """Where a passed run's decrypted output belongs and its place under Apps, or None. The
-    place the record wrote down when the output was listed stands, whatever the record says
-    of the app by now: a record whose details were changed since does not move the listing
-    to another folder, and a name found there is not taken for one the engine made. A
-    record that wrote no place down (not listed yet, or an earlier version's), or whose
-    written place names another file than its output, has its folder worked out from what
-    it says of the app; a deletion does not take a name on that second ground (`_places`)."""
+def _derived(data):
+    """A passed run's decrypted output and the place under Apps worked out from what the
+    record says of the app, or None."""
     app, source = data.get('app'), _output(data)
     if source is None:
         return None
     name = source.name
-    at = _listed_at(data)
-    if at and at[1] == name:
-        return source, safe(apps() / at[0] / name)
     version = app.get('CFBundleShortVersionString') if isinstance(app, dict) else None
     # The output is named `<app name>_<version>_<label>.ipa`; the folder takes the name.
     cut = name.rfind('_' + filename_component(version) + '_') if isinstance(version, str) and version else -1
@@ -121,22 +122,51 @@ def _place(data):
     return None
 
 
-def _places(data, name):
-    """The one place under Apps where the engine listed this run's output under `name`: the
-    place the record wrote down when it did, and only for a record that wrote none down (an
-    earlier version's) the place worked out from what it says of the app. A record that
-    wrote its place down and no longer agrees with it about the app does not thereby name a
-    second place, and one whose written place names another file than its output names no
-    place at all: any other folder is a person's, and so is what is in it, whatever it is
-    called and whatever file it is a name of. What cannot be told is kept and said."""
+def _place(data):
+    """Where a passed run's decrypted output belongs and the place under Apps it is listed
+    at, or None. The place the record wrote down when the output was listed stands,
+    whatever the record says of the app by now: a record whose details were changed since
+    does not move the listing to another folder. A record that wrote no place down (not
+    listed yet, or an earlier version's) is listed at the place worked out from what it
+    says of the app. A record whose written place names another file than its output, or is
+    not a place, has none: which name is the engine's cannot be told from it, so its output
+    is not listed anew anywhere, and no name is taken for it (`_made`). Where an output is
+    listed is not yet a reason to take a name found there for one the engine made."""
+    source = _output(data)
+    if source is None:
+        return None
     at = _listed_at(data)
-    if at and at[1] != name:
-        return []
-    found = _place(data)
-    return [(found[1].parent.name, name)] if found and found[1].name == name else []
+    if at is None:
+        return _derived(data)
+    if at is BAD or at[1] != source.name:
+        return None
+    return source, safe(apps() / at[0] / source.name)
 
 
-BAD = object()
+def _made(data, name):
+    """The one place under Apps where the record shows that the engine itself made a name
+    for this run's output `name`: (folder, name), or None. It is the place the record wrote
+    down when the engine made the name, and nothing else. A record that wrote no place down
+    shows none: its listing failed or has not come yet, or it is of an earlier version,
+    which had no Apps folder or listed there without writing anything down. The place
+    worked out from what such a record says of the app is not held to be the engine's: a
+    name found there is kept like a person's, also when it is a name of the run's own file,
+    since nothing tells a name an earlier version made from one a person made. A record
+    whose written place names another file than its output, or is not a place, shows no
+    name of the engine's at all."""
+    at = _listed_at(data)
+    if at is None or at is BAD:
+        return None
+    return at if at[1] == name else None
+
+
+def _places(data, name):
+    """The places a deletion takes the name `name` of this run's output from: the one place
+    the record shows the engine made it at (`_made`), or none. Any other folder is a
+    person's, and so is what is in it, whatever it is called and whatever file it is a name
+    of. What cannot be told is kept and said."""
+    found = _made(data, name)
+    return [found] if found else []
 
 
 def _recorded(data, field='output_file'):
@@ -227,11 +257,11 @@ def _encrypted(data):
     return _key(info) if info is not None else None
 
 
-def _source(data):
-    """A passed run's decrypted output still on disk and its place under Apps, or None. A
-    file that cannot be looked at raises: it is not treated as a run without output."""
-    found, own = _place(data), _own(data)
-    return found if found and own and own[1] == found[0].name else None
+def _output_key(data):
+    """The key of a passed run's own output that is on disk under the name its record
+    gives it, or None. Where, or whether, it is listed under Apps plays no part."""
+    source, own = _output(data), _own(data)
+    return own[0] if source is not None and own and own[1] == source.name else None
 
 
 def _note_listing(data, listed):
@@ -239,8 +269,17 @@ def _note_listing(data, listed):
     guess from the file's name, is where a later deletion takes the name away again."""
     place = {'folder': listed.parent.name, 'name': listed.name}
     if data.get('listed_at') != place:
+        had = 'listed_at' in data, data.get('listed_at')
         data['listed_at'] = place
-        runtime.save(safe(runtime.ROOT / 'records' / (data['id'] + '.json')), data)
+        try:
+            runtime.save(safe(runtime.ROOT / 'records' / (data['id'] + '.json')), data)
+        except BaseException:
+            # Not written: the record in hand does not say it either.
+            if had[0]:
+                data['listed_at'] = had[1]
+            else:
+                del data['listed_at']
+            raise
 
 
 def _unmake(there, name, origin, source):
@@ -256,6 +295,11 @@ def _unmake(there, name, origin, source):
 
 class Altered(OSError):
     """A run's output no longer holds what the run verified."""
+
+
+class Blocked(OSError):
+    """A name that no record shows the engine to have made is where a run's output belongs.
+    It is kept, and the error says where it is and that moving it away is the way on."""
 
 
 def _holds(origin, name, key, data):
@@ -286,11 +330,41 @@ def _holds(origin, name, key, data):
     return True
 
 
+def _note_back(data, had, error):
+    """Take back a place `_note_listing` has just written, when the name was not given to
+    the run after all: the record says again what it said before (`had`). When that cannot
+    be written, the error on its way out (`error`) is raised with that added to it."""
+    if ('listed_at' in data, data.get('listed_at')) == had:
+        return
+    now = data.get('listed_at')
+    if had[0]:
+        data['listed_at'] = had[1]
+    else:
+        data.pop('listed_at', None)
+    try:
+        runtime.save(safe(runtime.ROOT / 'records' / (data['id'] + '.json')), data)
+    except Exception as second:
+        data['listed_at'] = now
+        if isinstance(error, Exception):
+            raise OSError(_words(error) + '. The record of run ' + data['id'] + ' could not be put right either ('
+                          + (getattr(second, 'strerror', None) or str(second)) + '): it says that the engine listed '
+                          'the output in the Apps folder, and it did not. Run the same command again once the record '
+                          'can be written.')
+
+
 def link(data):
     """List one run's output under Apps. Returns its path there, or None when there is none.
     A name is made only for a file that still holds what the run verified: the very file
-    the record wrote down, written over or emptied since, is not listed and raises."""
-    found, own = _place(data), _own(data)
+    the record wrote down, written over or emptied since, is not listed and raises.
+
+    The place is written into the record (`listed_at`) when the engine makes the name
+    there, and at no other time. A name of the output that is found there already is left
+    as it is and nothing is written about it, whatever version the record is of: a record
+    without a place gets none from a name it found. Nothing is done either, and None is
+    returned, when a name nobody is shown to have made is there and is a newer run's output
+    of the same app and version: that run keeps the name (`_newer_there`)."""
+    found = _place(data)
+    own = _own(data)
     if not found or not own or own[1] != found[0].name:
         return None
     source, listed = found
@@ -302,7 +376,14 @@ def link(data):
     if _encrypted(data) == own[0]:
         # One file under both names: what is in the output folder is the encrypted download.
         raise same
-    there, origin = pinned.at(listed.parent, create=True), pinned.at(source.parent)
+    there = pinned.at(listed.parent, create=True)
+    try:
+        origin = pinned.at(source.parent)
+    except BaseException:
+        # The run's folder could not be opened (closed to its owner, say): the folder under
+        # Apps that was opened for it is not left open.
+        there.close()
+        raise
     if origin is None:
         there.close()
         return None
@@ -329,17 +410,63 @@ def link(data):
             if _encrypted(data) == own[0]:
                 _unmake(there, listed.name, origin, source.name)
                 raise same
-            _note_listing(data, listed)
+            try:
+                _note_listing(data, listed)
+            except BaseException as error:
+                # The place could not be written into the record. A name that no record
+                # shows the engine to have made would be kept for good, so the one just made
+                # is taken away again; a later listing makes it anew. When that fails too,
+                # both are said: the first error is not lost, and the name is named.
+                # What is at the name by now and is not the name that was made (a file someone
+                # put there meanwhile) is not touched and not spoken of: nothing of the
+                # engine's is left then.
+                try:
+                    _unmake(there, listed.name, origin, source.name)
+                except Exception as second:
+                    if isinstance(error, Exception):
+                        raise OSError(_words(error) + '. The name just made for the output of run ' + data['id'] + ', '
+                                      + str(listed) + ', could not be taken away again ('
+                                      + (getattr(second, 'strerror', None) or str(second)) + '). No record shows '
+                                      'that the engine made it, so it is kept from here on, also when that run is '
+                                      'deleted. Remove that name yourself and the listing is made anew the next time.')
+                raise
             return listed
         if not stat.S_ISREG(held.st_mode):
             raise unexpected
         if _key(held) == own[0]:
-            _note_listing(data, listed)
+            # A name of this run's output is there already. That does not make it one the
+            # engine made, for a record of any version: a place the record wrote down
+            # stands as it is, and a record that wrote none down gets none from a name it
+            # found. Such a name stays a person's: a deletion keeps and names it, and a
+            # newer run of the same app and version is not given it (see below).
             return listed
         # The same app and version decrypted again: the name moves to the newer file. Only a
-        # name for another run's output is taken away; a file someone put here is left alone.
-        if _key(held) not in _outputs():
-            raise unexpected
+        # name the engine made for another run's output is taken away (that run's record
+        # shows it, see `_made`); a file someone put here is left alone, and so is a name
+        # of another run's output that no record shows the engine to have made.
+        if _key(held) not in _made_at(listed.parent.name, listed.name):
+            if _key(held) in _outputs():
+                if _newer_there(data, listed, _key(held)):
+                    # The name is a newer run's output of the same app and version, which is
+                    # the one that keeps the name in any case: this older output is not the
+                    # one to be listed there, and nothing is wrong or changed.
+                    return None
+                raise Blocked('The Apps folder already has ' + str(listed) + ', a name of another run\'s output '
+                              'that no record shows the engine to have made (you made it, or the engine did without '
+                              'writing it down: v2026.12.5 never did, and a command killed at that moment could '
+                              'not). It was kept as it is, and the output of run ' + data['id'] + ' was not listed '
+                              'there; both outputs are in their runs\' folders as before. Move that name away (out '
+                              'of the Apps folder, or to another name), and the next decryption lists the newest '
+                              'output of that app and version there.')
+            # A plain file that no readable record shows to be a run's output: a file of the
+            # person's, a name that was kept when its run was deleted, or the output of a run
+            # whose record cannot be read. It says where it is and what to do.
+            raise Blocked(str(unexpected) + '. ' + str(listed) + ' is a file that no readable record accounts for '
+                          '(a file of yours, the name that was kept when its run was deleted, or the output of a '
+                          'run whose record cannot be read). It was left as it is, and the output of run '
+                          + data['id'] + ' was not listed there. Move that name away (out of the Apps folder, or to '
+                          'another name), and the next decryption lists the newest output of that app and version '
+                          'there.')
         # The two are exchanged in one step and what came out is looked at afterwards, so a
         # file put at this name after the look above is handed back instead of being lost.
         # A name is then removed only from the very file it is known to be.
@@ -354,9 +481,30 @@ def link(data):
                 raise left
             raise changed
         ours = pinned.key(ours)
+        # The place is written into this run's record before the names change hands, and
+        # taken back when they do not: a command killed in between leaves a record that
+        # says a place where the name is still the older run's (whose record shows it, so
+        # the next listing moves it), never a name of this run's that no record shows.
+        had = ('listed_at' in data, data.get('listed_at'))
+        try:
+            _note_listing(data, listed)
+        except BaseException:
+            # The place could not be written: nothing changes hands.
+            if not there.discard(fresh, ours):
+                raise left
+            raise
         try:
             pinned.swap(there, fresh, there, listed.name)
-        except BaseException:
+        except BaseException as error:
+            # The place is taken back only when the name is seen not to be this run's: an
+            # exchange that was made before the error stands, and so does its place.
+            try:
+                made = there.find(listed.name)
+                made = made is not None and pinned.key(made) == ours
+            except Exception:
+                made = None
+            if made is False:
+                _note_back(data, had, error)
             if not there.discard(fresh, ours):
                 raise left
             raise
@@ -365,29 +513,63 @@ def link(data):
                 and now is not None and pinned.key(now) == ours:
             if not there.discard(fresh, pinned.key(out)):
                 raise left
-            _note_listing(data, listed)
             return listed
         if now is not None and pinned.key(now) == ours:
             # The run's output has the name. What came out of the exchange is not the name
             # that was looked at before it: it was replaced under the temporary name. It is
             # not moved anywhere, least of all to the visible name; it stays and is named.
-            _note_listing(data, listed)
             raise OSError(listed.name + ' is listed. While it was, ' + str(listed.with_name(fresh)) + ' was replaced by '
                           'something that is not the name it held before; that was kept where it is. Check it and '
                           'move or remove it yourself.')
         pinned.swap(there, fresh, there, listed.name)
+        _note_back(data, had, unexpected)
         if not there.discard(fresh, ours):
             raise left
         raise unexpected
+
+
+def _words(error):
+    """An error in its own words, without a full stop at its end."""
+    return (str(error) or type(error).__name__).rstrip('.')
 
 
 def _outputs():
     """The device and inode of every recorded run's output still on disk."""
     found = set()
     for data in _records():
-        if _source(data):
-            found.add(_own(data)[0])
+        key = _output_key(data)
+        if key is not None:
+            found.add(key)
     return found
+
+
+def _made_at(folder, name):
+    """The outputs still on disk for which a record shows that the engine made the name
+    `name` in the folder `folder` under Apps (see `_made`)."""
+    found = set()
+    for data in _records():
+        key = _output_key(data)
+        if key is not None and _made(data, name) == (folder, name):
+            found.add(key)
+    return found
+
+
+def _newer_there(data, listed, key, staying=False):
+    """The record of the run whose output the file `key` is, when a listing takes that run
+    after this one (the order of `_records`) and it belongs at this very place under Apps;
+    None otherwise. Such a run keeps the name whoever made it, so this run has nothing to
+    list or to say there. That holds for a listing. A deletion that owes this run the name
+    asks more of the newer run (see `restore`): with `staying`, a run whose own deletion
+    has begun is not looked at."""
+    later = False
+    for other in _records():
+        if other.get('id') == data.get('id'):
+            later = True
+        elif later and _output_key(other) == key \
+                and not (staying and other.get('cleanup') in ('started', 'done')):
+            found = _place(other)
+            return other if found is not None and found[1] == listed else None
+    return None
 
 
 def _records(strict=False):
@@ -414,41 +596,60 @@ def _records(strict=False):
 def link_all(strict=False):
     """List every decrypted output still on disk, oldest first so the newest keeps a name.
 
-    One item that cannot be listed does not stop the rest; the first such error is raised
-    once every record has had its turn. With `strict`, a record that cannot be read is an
-    error too, not a run to pass over.
+    One item that cannot be listed does not stop the rest. Once every record has had its
+    turn, what went wrong is raised: a single error as it is; several together, each in its
+    own words, whatever kind came first. Every folder that did not get its mode back (or
+    of which that could not be found out) is named, also when another kind of error came
+    before it. With `strict`, a record that cannot be read is an error too, not a run to
+    pass over.
     """
-    first, left = None, []
+    errors, left, during, more = [], [], None, []
     for data in _records(strict):
         try:
             link(data)
         except Altered:
             # An output changed since it was verified is not listed, and that is all: it
-            # does not make a listing of every other run look failed. The command that
-            # deletes a run, and the run that made the file, say so themselves.
+            # does not make a listing of every other run look failed. The run that made the
+            # file, and a deletion that owes that run a name, say so themselves.
             continue
         except pinned.Unrestored as error:
-            # Every folder that did not get its mode back is named, not only the first.
             left.extend(item for item in error.items if item not in left)
-            first = first or error
+            if during is None:
+                during = error.during
+            elif error.during is not None:
+                # What a later run was stopping for when its folder did not get its mode
+                # back is said in its own words as well, not dropped for the first one.
+                more.append(_words(error.during))
+            more.extend(error.beside)
+            errors.append(error)
         except (OSError, ValueError) as error:
-            first = first or error
-    if len(left) > 1 and isinstance(first, pinned.Unrestored):
-        raise pinned.Unrestored(left, first.during)
-    if first:
-        raise first
+            errors.append(error)
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        other = []
+        for error in errors:
+            text = str(error) or type(error).__name__
+            if not isinstance(error, pinned.Unrestored) and _words(text) not in [_words(said) for said in other]:
+                other.append(text)
+        for text in more:
+            if _words(text) not in [_words(said) for said in other] and (during is None or _words(text) != _words(during)):
+                other.append(text)
+        if len(other) > 10:
+            other[10:] = ['and %d more of the kind' % (len(other) - 10)]
+        if left:
+            raise pinned.Unrestored(left, during, other)
+        raise OSError(' Also: '.join(other))
 
 
 def owed(data):
     """The place under Apps that deleting this run frees for an earlier run of the same app
-    and version: {'folder', 'name'}, or None when the run had no place there. It is the
-    place the record wrote down when the output was listed; for a record that wrote none,
-    the place worked out from the record."""
-    found = _place(data)
-    at = _listed_at(data)
-    if at:
-        return {'folder': at[0], 'name': at[1]}
-    return {'folder': found[1].parent.name, 'name': found[1].name} if found else None
+    and version: {'folder', 'name'}, or None when the record does not show that the engine
+    made a name for this run there (see `_made`). A name nothing shows to be the engine's
+    is not taken by the deletion, so nothing is freed and nothing is owed."""
+    source = _output(data)
+    made = _made(data, source.name) if source is not None else None
+    return {'folder': made[0], 'name': made[1]} if made else None
 
 
 def restore(place):
@@ -459,20 +660,31 @@ def restore(place):
 
     Three answers are told apart. No other run belongs there: nothing is owed. A run that
     belongs there was listed: done. A run says it belongs there (by the place it wrote
-    down, by what its record says of the app, or by the name of its output) and that
-    cannot be shown: its output is not the file its record wrote down, is gone, or its
-    record no longer says where it belongs. That is not "nothing owed": it raises, the
-    name stays owed, and the same command finishes it once the record or the file is put
-    right, or once that run is deleted."""
+    down, for a record that wrote none by what it says of the app, or by the name of its
+    output) and that cannot be shown: its output is not the file its record wrote down, is
+    gone, or its record no longer says where it belongs (the place it wrote down names
+    another file than its output: it is not listed anywhere on a guess). That is not
+    "nothing owed": it raises, the name stays owed, and the same command finishes it once
+    the record or the file is put right, or once that run is deleted.
+
+    A run that belongs there gives way to a newer one that has the name only when the newer
+    one takes part here as well: a passed run whose deletion has not begun. A name of the
+    output of a run that is being deleted, which no record shows the engine to have made,
+    is neither that run's to keep nor the engine's to take: it stays, the name stays owed,
+    and the error says where it is and that moving it away lets the same command finish.
+    When the listing itself refuses because of a name in the way (`Blocked`), its own words
+    are passed on without the advice about a record or a file: they say where the name is
+    and that it is to be moved away, and nothing about the run that is owed the name is to
+    be put right or deleted for that."""
     if not (isinstance(place, dict) and _single(place.get('folder')) and _single(place.get('name'))):
         raise ValueError('the record does not say which name is owed')
     wanted = (place['folder'], place['name'])
-    unsure = []
+    unsure, waiting, kept = [], [], None
     for data in _records(strict=True):
         if data.get('status') != 'passed' or data.get('cleanup') in ('started', 'done'):
             continue
         found = _place(data)
-        claims = _listed_at(data) == wanted or (found is not None and (found[1].parent.name, found[1].name) == wanted)
+        claims = found is not None and (found[1].parent.name, found[1].name) == wanted
         if not claims and data.get('output_filename') != place['name']:
             continue
         if not claims:
@@ -481,17 +693,46 @@ def restore(place):
             continue
         try:
             listed = link(data)
+        except Blocked as error:
+            # The error says where the name is and that moving it away is the way on:
+            # nothing about the run it names is to be put right or deleted for that.
+            waiting.append(str(error).rstrip('.'))
+            continue
         except OSError as error:
             # Said for this run and kept owed: among others, an output that no longer holds
             # what was verified is not given the name back.
             unsure.append(str(error).rstrip('.'))
             continue
         if listed is None:
+            there = _seen(found[1])
+            key = _key(there) if there is not None and stat.S_ISREG(there.st_mode) else None
+            if key is not None and _newer_there(data, found[1], key, staying=True):
+                # A newer run that belongs there, and stays, has the name: nothing is owed
+                # to this one.
+                continue
+            newer = _newer_there(data, found[1], key) if key is not None else None
+            if newer is not None and _output_key(data) is not None:
+                # The name is the output of a newer run that is itself being deleted, and no
+                # record shows the engine to have made it: that run does not keep the name,
+                # and it is not taken from whoever made it either. This run's output is in
+                # its folder and is still owed the place.
+                # Records come oldest first: the last one found is the one the name goes to.
+                going = 'whose deletion was begun and is not finished' if newer.get('cleanup') == 'started' \
+                    else 'which its record says was deleted'
+                kept = (str(found[1]) + ' is a name of the output of run ' + str(newer.get('id')) + ', ' + going
+                        + ', and no record shows the engine to have made that name. It was kept as it is. The '
+                        'output of run ' + str(data.get('id')) + ', which is in its run\'s folder and belongs '
+                        'there, was not listed. Move that name away (out of the Apps folder, or to another name)')
+                continue
             unsure.append('run ' + str(data.get('id')) + ' belongs there, but the file in its output folder is not the '
                           'one its record wrote down, or is gone')
     if unsure:
-        raise OSError('; '.join(unsure) + '. Nothing was listed in its place. Put that record or file right, or delete '
-                      'that run, then run the same command again')
+        waiting.append('; '.join(unsure) + '. Nothing was listed in its place. Put that record or file right, or '
+                       'delete that run, then run the same command again')
+    if kept:
+        waiting.insert(0, kept)
+    if waiting:
+        raise OSError('. Also: '.join(waiting))
 
 
 def _work(run_id):
@@ -500,16 +741,33 @@ def _work(run_id):
 
 def files(data):
     """What the run's decrypted output is, written into the record before the run is
-    removed: [{'name', 'device', 'inode'}], empty when it has none. It is kept to find and
+    removed: [{'name', 'device', 'inode'}], empty when nothing says which file it was. It is kept to find and
     report names the file still has once the run's folder is gone. It never makes a file
     the run's own: only the output file on disk does (see `_own`)."""
-    own = _own(data)
+    own, recorded = _own(data), _recorded(data)
+    noted = data.get('output_file') if isinstance(data.get('output_file'), dict) else {}
+    verified = noted.get('size') if type(noted.get('size')) is int and recorded not in (None, BAD) else None
     if not own:
-        return []
+        # The file is no longer in the run's folder (moved out of it, say). What the record
+        # wrote down when it verified the file still says which file it was: a name it has
+        # under Apps is found by that, now and each later time.
+        if recorded in (None, BAD) or not _single(data.get('output_filename')):
+            return []
+        found = {'name': data['output_filename'], 'device': recorded[0], 'inode': recorded[1]}
+        if verified is not None:
+            found['size'] = verified
+        return [found]
     found = {'name': own[1], 'device': own[0][0], 'inode': own[0][1]}
     info = _inside(data['id'], 'output', own[1])
     if info is not None and _key(info) == own[0]:
-        found['size'] = info.st_size
+        # Its size and when it was last written: a name found later is told apart by these
+        # into "the file as the run left it" and "that file, changed since". The size is
+        # the one the run verified, where the record wrote it down: a file that was written
+        # to before the run was deleted is not what the run left either, and the time of a
+        # file that already has another size is not noted as the run's.
+        found['size'] = info.st_size if verified is None else verified
+        if found['size'] == info.st_size:
+            found['modified'] = info.st_mtime_ns
     return [found]
 
 
@@ -523,8 +781,9 @@ def _noted(data):
     return found
 
 
-def _under_apps(keys):
-    """Every regular file anywhere under Apps that is one of these very files."""
+def _under_apps(keys, seen=None):
+    """Every regular file anywhere under Apps that is one of these very files (by device
+    and file number, nothing else). With `seen`, what each one is now is put into it."""
     root, found = safe(apps()), []
     if _seen(root) is None or not keys:
         return found
@@ -534,9 +793,10 @@ def _under_apps(keys):
     for folder, _, items in os.walk(root, onerror=stop):
         for name in items:
             info = os.lstat(os.path.join(folder, name))
-            if stat.S_ISREG(info.st_mode) and _key(info) in keys and (
-                    not isinstance(keys, dict) or keys[_key(info)] in (None, info.st_size)):
+            if stat.S_ISREG(info.st_mode) and _key(info) in keys:
                 found.append(os.path.join(folder, name))
+                if seen is not None:
+                    seen[found[-1]] = info
     return sorted(found)
 
 
@@ -856,8 +1116,9 @@ def held():
 def _take(work, data, own, persist):
     """Move the engine's listing of the run's own file out of Apps into the run's holding
     folder, and look at what arrived. Only the place the record wrote down when it listed
-    the output is looked at (for a record that wrote none, the one worked out from the
-    record, see `_places`): no folder is taken for the engine's because of how it is named.
+    the output is looked at (a record that wrote none down, of whatever version, has none,
+    see `_made`): no folder is taken for the engine's because of how it is named, and no
+    name because of where it is.
     What arrived is written into the record before anything else is done with it. The
     folder the name was in stays, also when it is empty now: a folder cannot be removed as
     the very folder that was looked at, and one put at its name meanwhile is not the
@@ -915,9 +1176,10 @@ def unlink(data, decided=None, persist=lambda: None):
     """Take one run's output off the Apps folder; call it before the run's files are removed.
 
     Only the name the engine itself made is taken (the place the record wrote down when it
-    listed the output; for a record that wrote none, the one worked out from the record,
-    see `_places`), and only while it is a second name of the run's output file that is on
-    disk now. It is moved
+    listed the output, see `_made`), and only while it is a second name of the run's
+    output file that is on disk now. A record that wrote no place down, of this version or
+    an earlier one, has no such name: one found where the engine would have listed it is
+    kept and said, like any other name a person gave the file. It is moved
     into a folder of its own under the run, with a move that cannot replace anything, and
     looked at there: the run's file stays there and goes with the run's folder; a file
     exchanged for it at the last moment goes back, or stays put under a path the error
@@ -989,14 +1251,24 @@ def unlink(data, decided=None, persist=lambda: None):
     return 'none', notes
 
 
-def leftovers(data):
+def traced(data):
     """Names anywhere under Apps that still are the run's file after its folder was
     removed: made again meanwhile, or given by a person. They are found by what the record
-    wrote down about the file (see `files`), wherever under Apps they are now and whatever
-    they are called, reported each time, and never removed. An Apps folder that cannot be
-    gone through raises: what could not be looked for is not gone."""
-    sizes = {}
+    wrote down about the file (see `files`): its device and file number, wherever under
+    Apps it is now and whatever it is called. Returns [(path, same)]; `same` is whether the
+    file still has the size and the time of last change the run left it with, as far as the
+    record wrote them down. A file written to since is still that file and is still found
+    and said: it is said as one that may no longer hold what the run made. This is only
+    ever for telling the person; it never makes a file anyone's to remove. An Apps folder
+    that cannot be gone through raises: what could not be looked for is not gone."""
+    noted = {}
     for item in data.get('cleanup_files') or []:
         if isinstance(item, dict) and type(item.get('device')) is int and type(item.get('inode')) is int:
-            sizes[(item['device'], item['inode'])] = item['size'] if type(item.get('size')) is int else None
-    return _under_apps(sizes)
+            noted[(item['device'], item['inode'])] = tuple(item[field] if type(item.get(field)) is int else None
+                                                           for field in ('size', 'modified'))
+    seen = {}
+    found = []
+    for path in _under_apps(noted, seen):
+        size, modified = noted[_key(seen[path])]
+        found.append((path, size in (None, seen[path].st_size) and modified in (None, seen[path].st_mtime_ns)))
+    return found
