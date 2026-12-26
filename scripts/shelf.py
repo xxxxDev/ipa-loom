@@ -100,34 +100,40 @@ def _listed_at(data):
 
 def _place(data):
     """Where a passed run's decrypted output belongs and its place under Apps, or None. The
-    folder is worked out from what the record says of the app; when that no longer fits the
-    file's name (the record's details were changed), the place the record wrote down when
-    the output was listed stands."""
+    place the record wrote down when the output was listed stands, whatever the record says
+    of the app by now: a record whose details were changed since does not move the listing
+    to another folder, and a name found there is not taken for one the engine made. A
+    record that wrote no place down (not listed yet, or an earlier version's), or whose
+    written place names another file than its output, has its folder worked out from what
+    it says of the app; a deletion does not take a name on that second ground (`_places`)."""
     app, source = data.get('app'), _output(data)
     if source is None:
         return None
-    version = app.get('CFBundleShortVersionString') if isinstance(app, dict) else None
-    # The output is named `<app name>_<version>_<label>.ipa`; the folder takes the name.
     name = source.name
-    cut = name.rfind('_' + filename_component(version) + '_') if isinstance(version, str) and version else -1
-    if cut > 0:
-        return source, safe(apps() / filename_component(name[:cut]) / name)
     at = _listed_at(data)
     if at and at[1] == name:
         return source, safe(apps() / at[0] / name)
+    version = app.get('CFBundleShortVersionString') if isinstance(app, dict) else None
+    # The output is named `<app name>_<version>_<label>.ipa`; the folder takes the name.
+    cut = name.rfind('_' + filename_component(version) + '_') if isinstance(version, str) and version else -1
+    if cut > 0:
+        return source, safe(apps() / filename_component(name[:cut]) / name)
     return None
 
 
 def _places(data, name):
-    """The places under Apps where the engine may have listed this run's output under
-    `name`: the one the record wrote down, and the one worked out from the record. Any
-    other folder is a person's, and so is what is in it, whatever it is called."""
-    found = []
-    at, derived = _listed_at(data), _place(data)
-    for folder, listed in ((at,) if at else ()) + (((derived[1].parent.name, derived[1].name),) if derived else ()):
-        if listed == name and (folder, listed) not in found:
-            found.append((folder, listed))
-    return found
+    """The one place under Apps where the engine listed this run's output under `name`: the
+    place the record wrote down when it did, and only for a record that wrote none down (an
+    earlier version's) the place worked out from what it says of the app. A record that
+    wrote its place down and no longer agrees with it about the app does not thereby name a
+    second place, and one whose written place names another file than its output names no
+    place at all: any other folder is a person's, and so is what is in it, whatever it is
+    called and whatever file it is a name of. What cannot be told is kept and said."""
+    at = _listed_at(data)
+    if at and at[1] != name:
+        return []
+    found = _place(data)
+    return [(found[1].parent.name, name)] if found and found[1].name == name else []
 
 
 BAD = object()
@@ -828,28 +834,15 @@ def held():
     return found
 
 
-def _tidy(there):
-    # Tidying the app's folder is a courtesy; failing at it does not fail the removal. Only
-    # the folder the engine listed in is tidied, and only of the Finder's own file.
-    try:
-        left = there.names()
-        if left == ['.DS_Store']:
-            info = there.find('.DS_Store')
-            if info is not None and stat.S_ISREG(info.st_mode) and there.discard('.DS_Store', pinned.key(info)):
-                left = []
-        if not left:
-            there.verify()
-            os.rmdir(there.name, dir_fd=there.above.fd)
-    except OSError:
-        pass
-
-
 def _take(work, data, own, persist):
     """Move the engine's listing of the run's own file out of Apps into the run's holding
     folder, and look at what arrived. Only the place the record wrote down when it listed
-    the output, or the one worked out from the record, is looked at: no folder is taken for
-    the engine's because of how it is named. What arrived is written into the record before
-    anything else is done with it. Returns whether a name was taken."""
+    the output is looked at (for a record that wrote none, the one worked out from the
+    record, see `_places`): no folder is taken for the engine's because of how it is named.
+    What arrived is written into the record before anything else is done with it. The
+    folder the name was in stays, also when it is empty now: a folder cannot be removed as
+    the very folder that was looked at, and one put at its name meanwhile is not the
+    engine's to remove. Returns whether a name was taken."""
     root = pinned.at(safe(apps()))
     if root is None:
         return False
@@ -880,7 +873,6 @@ def _take(work, data, own, persist):
                         entry['arrived'] = 'own'
                         persist()
                         taken = True
-                        _tidy(there)
                     else:
                         # Exchanged at the last moment: it is not the run's. What it is goes
                         # into the record first; then, if it is a plain file, it goes back.
@@ -904,8 +896,9 @@ def unlink(data, decided=None, persist=lambda: None):
     """Take one run's output off the Apps folder; call it before the run's files are removed.
 
     Only the name the engine itself made is taken (the place the record wrote down when it
-    listed the output, or the one worked out from the record, see `_places`), and only
-    while it is a second name of the run's output file that is on disk now. It is moved
+    listed the output; for a record that wrote none, the one worked out from the record,
+    see `_places`), and only while it is a second name of the run's output file that is on
+    disk now. It is moved
     into a folder of its own under the run, with a move that cannot replace anything, and
     looked at there: the run's file stays there and goes with the run's folder; a file
     exchanged for it at the last moment goes back, or stays put under a path the error
