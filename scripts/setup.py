@@ -206,13 +206,15 @@ class StepFailed(RuntimeError):
 # Said after the sign-in tool failed and the unfinished setup was rolled back. The tool talks
 # to the terminal itself: setup sees its exit code and nothing of what it printed (and does
 # not read it, since a password and a code are typed there), so this cannot say why it
-# failed. It names the one failure that waiting cures, as a condition.
-SIGN_IN_AGAIN = (' The sign-in tool gave its own reason in the lines before this one. If that reason says that Apple '
+# failed, nor whether the tool said anything at all. It names the one failure that waiting
+# cures, as a condition, and says what is known when the tool printed nothing.
+SIGN_IN_AGAIN = (' If the sign-in tool printed a reason in the lines before this one, and that reason says that Apple '
                  'answered HTTP 503 while this Mac was being registered for the sign-in (for example "anisette '
                  'provisioning returned HTTP 503"), Apple\'s service was unavailable for the moment: wait a few minutes, '
-                 'then start setup again with the same command. For any other reason, put that right first. Either way '
-                 'the unfinished setup was rolled back and nothing was installed, so setup starts again from the '
-                 'beginning. Nothing is tried again by itself.')
+                 'then start setup again with the same command. For any other reason it printed, put that right first. '
+                 'When it printed nothing, the step and the exit code named here are all that is known of the failure. '
+                 'In every case the unfinished setup was rolled back and nothing was installed, so setup starts again '
+                 'from the beginning. Nothing is tried again by itself.')
 
 
 def phase(n, title, needs=None):
