@@ -34,6 +34,12 @@ final class RunSession: ObservableObject {
     @Published var state: State = .running
     @Published var record: RunRecord?
     @Published var log: [String] = []
+    /// The decrypted app this run delivered, once its request, its record and the file bore
+    /// it out. A run can have delivered it and still not have done all that was asked (its
+    /// encrypted original not kept): the state says the second, this the first.
+    @Published var delivered: StoredFile?
+    /// Whether the engine has exited and the app is reading the output to confirm it.
+    @Published var confirming = false
 
     /// How long after the engine exits the app goes on reading its output (`Engine.drainLimit`).
     static let drainLimit = Engine.drainLimit
@@ -100,7 +106,7 @@ final class RunSession: ObservableObject {
                 }
                 output.fileHandleForReading.readabilityHandler = nil
                 _ = self?.drain(buffer, all: true)
-                self?.finish(code: code, outputComplete: complete)
+                await self?.finish(code: code, outputComplete: complete)
             }
         }
         do { try process.run() } catch {
@@ -167,7 +173,7 @@ final class RunSession: ObservableObject {
         }
     }
 
-    private func finish(code: Int32, outputComplete: Bool) {
+    private func finish(code: Int32, outputComplete: Bool) async {
         timer?.invalidate()
         timer = nil
         // What polling showed was progress. The result is decided from the disk as it is now:
@@ -217,13 +223,20 @@ final class RunSession: ObservableObject {
             }
         }
         // The output is checked as late as it can be, by the rule for a run just finished
-        // (the very file the record wrote down, not empty); the record is read once more
-        // afterwards and has to be unchanged.
-        var outputExists = false
-        if let final, Store.deliveredOutput(of: final) != nil {
-            outputExists = Store.record(final.id) == final
+        // (the very file the record wrote down, of the size and with the contents it wrote
+        // down, read once off the main thread); the record is read once more afterwards and
+        // has to be unchanged.
+        var outputExists = false, file: StoredFile?
+        if let final, final.confirmed {
+            confirming = true
+            file = await Store.deliveredOutput(of: final)
+            confirming = false
+            outputExists = file != nil && Store.record(final.id) == final
         }
         if !outputComplete { log.append(RunOutcome.outputCutShort) }
+        if RunOutcome.delivered(code: code, cancelRequested: cancelRequested, record: final, outputExists: outputExists) {
+            delivered = file
+        }
         // Exit 0 says the engine finished, not that this request produced a file.
         state = RunOutcome.decide(code: code, cancelRequested: cancelRequested, record: final,
                                   outputExists: outputExists, log: notes,
@@ -256,7 +269,7 @@ final class RunSession: ObservableObject {
         if record?.verification != nil { verify = .done }
         else if decrypt == .done { verify = isRunning ? .running : .failed }
         items.append(StepItem(title: "Verify the decrypted app", state: verify))
-        items.append(StepItem(title: "Save to Library", state: state == .passed ? .done : .waiting))
+        items.append(StepItem(title: "Save to Library", state: state == .passed || delivered != nil ? .done : .waiting))
         return items
     }
 
@@ -288,7 +301,8 @@ final class AppModel: ObservableObject {
     var sampleFiles = false
 
     /// The Library: the records that `Store.listed` accepts, with the output `Store.lookOutput`
-    /// confirms (the same file checks a finished run needs to be called done).
+    /// confirms: where the file is and which file it is, as for a run just finished, but
+    /// without that run's reading of its contents and without asking for a recorded size.
     var libraryRecords: [RunRecord] {
         records.filter { Store.listed($0, outputConfirmed: output(of: $0) != nil) }
     }

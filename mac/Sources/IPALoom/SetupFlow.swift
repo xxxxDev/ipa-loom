@@ -230,7 +230,7 @@ struct SetupRunView: View {
     private var messageColor: Color {
         switch setup.state {
         case .running: return Palette.muted
-        case .passed: return setup.firstAppSaved ? Palette.green : Palette.amber
+        case .passed: return setup.firstAppSaved && !setup.originalNotKept ? Palette.green : Palette.amber
         case .cancelled: return Palette.amber
         case .failed: return Palette.red
         }

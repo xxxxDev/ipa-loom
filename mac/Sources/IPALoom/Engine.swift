@@ -1,18 +1,65 @@
+import CryptoKit
 import Foundation
 
 /// Where the engine and its private data live.
 enum Paths {
-    /// The engine's private data folder: the same one the terminal command uses.
-    static let dataRoot: URL = {
-        // Read as the engine reads it: a leading "~" is the home folder, and the result has
-        // to be an absolute path.
-        if let raw = ProcessInfo.processInfo.environment["IPA_LOOM_DATA_HOME"], !raw.isEmpty {
-            let path = (raw as NSString).expandingTildeInPath
-            if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+    /// The path of the engine's private data folder, the same one the terminal command uses,
+    /// spelled as the engine spells it in its own check (`Private data: ...`).
+    static let dataRootPath: String = rootPath(raw: ProcessInfo.processInfo.environment["IPA_LOOM_DATA_HOME"],
+                                               home: ProcessInfo.processInfo.environment["HOME"])
+    static let dataRoot = URL(fileURLWithPath: dataRootPath)
+
+    /// Read as the engine reads it (`scripts/runtime.py`). `raw` is the setting, `home` the
+    /// HOME the engine is started with: the engine takes the home folder from there, and
+    /// from the user's account only when there is none. A leading "~" or "~name" is a home
+    /// folder, the result has to be an absolute path, and its spelling is put in order
+    /// without following any link. Where the engine would refuse to start (a setting that
+    /// is not absolute, a user that does not exist), the app reads the default folder, and
+    /// the engine's own check says what is wrong.
+    static func rootPath(raw: String?, home: String?) -> String {
+        func account(_ name: String?) -> String? {
+            guard let entry = name.map({ getpwnam($0) }) ?? getpwuid(getuid()) else { return nil }
+            return String(cString: entry.pointee.pw_dir)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/IPA Loom")
-    }()
+        // A folder and what follows it, joined as the engine joins them: a home folder that
+        // is the root itself ("/") adds no second slash.
+        func joined(_ folder: String, _ rest: Substring) -> String {
+            var base = Substring(folder)
+            while base.hasSuffix("/") { base = base.dropLast() }
+            return String(base + rest)
+        }
+        let own = home ?? account(nil) ?? ""
+        var path = joined(own, "/Library/Application Support/IPA Loom")
+        if !path.hasPrefix("/") {
+            path = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Application Support/IPA Loom"
+        }
+        if let raw, !raw.isEmpty {
+            var given: String? = raw
+            if raw.hasPrefix("~") {
+                let name = raw.dropFirst().prefix { $0 != "/" }
+                let folder = name.isEmpty ? own : account(String(name))
+                given = folder.flatMap { folder -> String? in
+                    guard folder.hasPrefix("/") else { return nil }
+                    let whole = joined(folder, raw.dropFirst(1 + name.count))
+                    return whole.isEmpty ? "/" : whole
+                }
+            }
+            if let given, given.hasPrefix("/") { path = given }
+        }
+        return normalized(path)
+    }
+
+    /// An absolute path with its spelling put in order the way the engine does it (Python's
+    /// `os.path.abspath`): no empty or "." step, ".." taken with the step before it, no slash
+    /// at the end, and no link followed. Exactly two slashes at the start stay two.
+    static func normalized(_ path: String) -> String {
+        var steps: [Substring] = []
+        for step in path.split(separator: "/", omittingEmptySubsequences: true) where step != "." {
+            if step == ".." { _ = steps.popLast() } else { steps.append(step) }
+        }
+        let lead = path.hasPrefix("//") && !path.hasPrefix("///") ? "//" : "/"
+        return lead + steps.joined(separator: "/")
+    }
     static var records: URL { dataRoot.appendingPathComponent("records") }
     static var runs: URL { dataRoot.appendingPathComponent(".runtime/runs") }
     /// Every decrypted IPA by app, each a second name for a run's output; the engine keeps it.
@@ -198,15 +245,22 @@ enum RecordedFile: Decodable, Equatable {
     /// Present, but not a device and an inode that are both whole numbers, or with a size
     /// that is not one.
     case malformed
-    case file(device: Int64, inode: UInt64, size: Int64?)
+    /// `sha256` is the SHA-256 of the file's contents as 64 lowercase hexadecimal digits,
+    /// nil when the record has none written that way.
+    case file(device: Int64, inode: UInt64, size: Int64?, sha256: String?)
 
-    private enum Keys: String, CodingKey { case device, inode, size }
+    private enum Keys: String, CodingKey { case device, inode, size, sha256 }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         // A size that is there has to be a whole number too (null is not).
         let size = c.contains(.size) ? try c.decode(Int64.self, forKey: .size) : nil
-        self = .file(device: try c.decode(Int64.self, forKey: .device), inode: try c.decode(UInt64.self, forKey: .inode), size: size)
+        var sha256 = try? c.decode(String.self, forKey: .sha256)
+        if let text = sha256, text.utf8.count != 64 || !text.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }) {
+            sha256 = nil
+        }
+        self = .file(device: try c.decode(Int64.self, forKey: .device), inode: try c.decode(UInt64.self, forKey: .inode),
+                     size: size, sha256: sha256)
     }
 
     /// Whether the record's text writes the device, the inode and any size as whole numbers,
@@ -412,9 +466,11 @@ enum Store {
     /// as anything in the run's encrypted or input folder. Such a folder that cannot be looked
     /// at leaves the output unconfirmed. A record whose `output_file` is there but malformed
     /// confirms no file. One with no `output_file` at all, from an engine that did not write
-    /// it down, is confirmed by the other checks only when `allowUnrecorded` is set: the
-    /// Library's older runs; a run or a setup the app just watched needs it.
-    static func lookOutput(of record: RunRecord, allowUnrecorded: Bool = true) -> Look<StoredFile> {
+    /// it down, is confirmed by the other checks for the Library's older runs. With `fresh`,
+    /// for a run or a setup the app just watched, the record has to say all of it, as the
+    /// engine now does: the very file, its size and the SHA-256 of its contents (which
+    /// `deliveredOutput` then reads the file against).
+    static func lookOutput(of record: RunRecord, fresh: Bool = false) -> Look<StoredFile> {
         guard let name = record.outputFilename, isFileName(name), isRunID(record.id) else { return .absent }
         let parts = [".runtime", "runs", record.id, "output", name]
         let path = ([Paths.dataRoot.path] + parts).joined(separator: "/")
@@ -427,17 +483,20 @@ enum Store {
         guard info.st_mode & S_IFMT == S_IFREG else { return .unreadable("\(path) is not a regular file") }
         guard info.st_size > 0 else { return .unreadable("\(path) is empty") }
         switch record.outputFile {
-        case .file(let device, let inode, let size):
+        case .file(let device, let inode, let size, let sha256):
             guard Int64(info.st_dev) == device, UInt64(info.st_ino) == inode else {
                 return .unreadable("\(path) is not the file the run verified")
             }
             if let size, Int64(info.st_size) != size {
                 return .unreadable("\(path) is not the size the run verified")
             }
+            if fresh, size == nil || sha256 == nil {
+                return .unreadable("\(path): the run's record does not say the size and the contents of the file it verified")
+            }
         case .malformed:
             return .unreadable("\(path): the run's record does not say clearly which file it verified")
         case .none:
-            guard allowUnrecorded else { return .unreadable("\(path): the run's record does not say which file it verified") }
+            guard !fresh else { return .unreadable("\(path): the run's record does not say which file it verified") }
         }
         guard info.st_nlink <= 2 else { return .unreadable("\(path) has \(info.st_nlink) names, more than the engine gives it") }
         for folder in ["encrypted", "input"] {
@@ -467,10 +526,53 @@ enum Store {
     }
 
     /// The output of a run or a setup the app has just watched the engine finish: the same
-    /// checks, and the record has to name the very file it verified, as the engine does.
-    static func deliveredOutput(of record: RunRecord) -> StoredFile? {
-        if case .found(let file) = lookOutput(of: record, allowUnrecorded: false) { return file }
-        return nil
+    /// checks, the record has to name the very file it verified with its size and the SHA-256
+    /// of its contents, as the engine does, and the file has to hold exactly that. The file
+    /// is read once, here, off the main thread; the Library does not read it again.
+    static func deliveredOutput(of record: RunRecord) async -> StoredFile? {
+        guard case .found(let file) = lookOutput(of: record, fresh: true),
+              case .file(let device, let inode, let size?, let sha256?) = record.outputFile else { return nil }
+        let path = file.url.path
+        let found: String? = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: contentsHash(path, device: device, inode: inode, size: size))
+            }
+        }
+        // Looked at again after the reading: still that file, that size, under that name.
+        guard found == sha256, case .found(let after) = lookOutput(of: record, fresh: true), after == file else { return nil }
+        return file
+    }
+
+    /// The SHA-256 of a regular file's contents as lowercase hexadecimal digits, read through
+    /// one descriptor: nil unless what was opened is the very file (device and inode) of that
+    /// size, and neither its size nor its time of last change moved while it was read.
+    static func contentsHash(_ path: String, device: Int64, inode: UInt64, size: Int64) -> String? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var before = stat()
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG, Int64(before.st_dev) == device,
+              UInt64(before.st_ino) == inode, Int64(before.st_size) == size else { return nil }
+        var hash = SHA256(), total: Int64 = 0
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        while true {
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if count == 0 { break }
+            total += Int64(count)
+            guard total <= size else { return nil }
+            buffer.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0.prefix(count))) }
+        }
+        var after = stat()
+        guard total == size, fstat(fd, &after) == 0, after.st_size == before.st_size,
+              after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
+              after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
+              after.st_ctimespec.tv_sec == before.st_ctimespec.tv_sec,
+              after.st_ctimespec.tv_nsec == before.st_ctimespec.tv_nsec else { return nil }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// The Library's rule, the same for every page that lists or counts it: a record read by

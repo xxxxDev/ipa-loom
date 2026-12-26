@@ -155,7 +155,7 @@ struct RunView: View {
                         FileRow(title: "Encrypted (original)", file: record.flatMap(model.encrypted),
                                 missing: session.kind == .store ? (session.isRunning ? "Kept when the run passes" : "Not kept") : session.kind == .file ? "Your own file, not copied" : "Not available: read from the installed app",
                                 encrypted: true)
-                        FileRow(title: "Decrypted", file: session.state == .passed ? record.flatMap(model.output) : nil,
+                        FileRow(title: "Decrypted", file: session.delivered ?? (session.state == .passed ? record.flatMap(model.output) : nil),
                                 missing: record?.outputFilename ?? "Pending", encrypted: false)
                         Text("The output is not re-signed. A passed verification is not Apple signature trust or proof that the app installs or runs.")
                             .font(.small).foregroundStyle(Palette.muted).padding(.top, 4)
@@ -185,7 +185,9 @@ struct RunView: View {
 
     private var statusLine: String {
         switch session.state {
-        case .running: return session.steps.first { $0.state == .running }?.title ?? "Starting"
+        case .running:
+            if session.confirming { return "Confirming the saved file" }
+            return session.steps.first { $0.state == .running }?.title ?? "Starting"
         case .passed: return "Done. The decrypted app passed verification and is in your Library."
         case .cancelled: return RunOutcome.cancelled(hadRun: session.record != nil)
         case .failed(let message): return message
@@ -196,12 +198,13 @@ struct RunView: View {
         case .running: return Palette.muted
         case .passed: return Palette.green
         case .cancelled: return Palette.amber
-        case .failed: return Palette.red
+        // Delivered, with something else that was asked for not done: not a plain failure.
+        case .failed: return session.delivered != nil ? Palette.amber : Palette.red
         }
     }
     private var barColor: Color {
         switch session.state {
-        case .failed: return Palette.red
+        case .failed: return session.delivered != nil ? Palette.amber : Palette.red
         case .cancelled: return Palette.amber
         case .passed: return Palette.green
         case .running: return Palette.blue

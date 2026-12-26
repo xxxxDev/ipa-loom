@@ -81,7 +81,17 @@ enum RunOutcome {
             return .failed("The engine stopped with exit code \(code)." + (outputComplete ? "" : " " + outputCutShort))
         }
         guard let record, record.confirmed, outputExists else { return .failed(unconfirmed) }
+        // Exit 0 with a record that says the encrypted original was not kept: the decrypted
+        // app is delivered, and not everything that was asked for was done.
+        if record.encryptedErrorNoted { return .failed(originalNotKept(stopped)) }
         return .passed
+    }
+
+    /// Whether the run delivered its decrypted app, whatever else it could not do: the two
+    /// results above that say the app is in the Library. `outputExists` as in `decide`.
+    static func delivered(code: Int32, cancelRequested: Bool, record: RunRecord?, outputExists: Bool) -> Bool {
+        guard let record, record.confirmed, outputExists else { return false }
+        return code == 0 || (!cancelRequested && record.encryptedErrorNoted)
     }
 
     /// A run that delivered its verified decrypted app but did not keep the encrypted original.
@@ -143,8 +153,27 @@ struct SetupJournal: Decodable, Equatable {
     var firstOutput: FirstOutput?
     /// Set by the engine when saving the first decrypted app failed.
     var firstOutputError: String?
+    /// Whether the engine noted that the first app's encrypted original could not be kept
+    /// (`encrypted_error`), whatever it wrote there.
+    var encryptedErrorNoted = false
     enum CodingKeys: String, CodingKey {
         case request, status, firstOutput = "first_output", firstOutputError = "first_output_error"
+        case encryptedError = "encrypted_error"
+    }
+
+    init(request: String? = nil, status: String? = nil, firstOutput: FirstOutput? = nil, firstOutputError: String? = nil,
+         encryptedErrorNoted: Bool = false) {
+        (self.request, self.status, self.firstOutput) = (request, status, firstOutput)
+        (self.firstOutputError, self.encryptedErrorNoted) = (firstOutputError, encryptedErrorNoted)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        request = try c.decodeIfPresent(String.self, forKey: .request)
+        status = try c.decodeIfPresent(String.self, forKey: .status)
+        firstOutput = try c.decodeIfPresent(FirstOutput.self, forKey: .firstOutput)
+        firstOutputError = try c.decodeIfPresent(String.self, forKey: .firstOutputError)
+        encryptedErrorNoted = c.contains(.encryptedError)
     }
 }
 
@@ -222,32 +251,49 @@ enum SetupOutcome {
         message(app: app, first: delivered ? .saved : .notSaved, verified: true)
     }
 
+    /// Whether this setup's own journal, or the record of the run it names as its first app,
+    /// notes that the encrypted original of that app could not be kept. A third fact, apart
+    /// from readiness and from the first app being saved.
+    static func originalNotKept(journal: SetupJournal?, request: String, records: [RunRecord]) -> Bool {
+        guard let journal, journal.request == request else { return false }
+        if journal.encryptedErrorNoted { return true }
+        guard let run = journal.firstOutput?.run else { return false }
+        return records.contains { $0.id == run && $0.request == request && $0.encryptedErrorNoted }
+    }
+
     /// What is known about the first app, said on its own, apart from readiness.
-    static func firstAppText(app: String, first: FirstApp) -> String {
+    /// `originalNotKept` adds what the engine noted about its encrypted original.
+    static func firstAppText(app: String, first: FirstApp, originalNotKept: Bool = false) -> String {
+        let text: String
         switch first {
         case .saved:
-            return "\(app) is in your Library as the first decrypted app."
+            text = "\(app) is in your Library as the first decrypted app."
         case .notSaved:
-            return "\(app) was not saved to your Library; decrypt it from the Decrypt page to get it."
+            text = "\(app) was not saved to your Library; decrypt it from the Decrypt page to get it."
         case .unconfirmed(listed: true):
-            return "The app could not confirm whether \(app) was saved as the first decrypted app, but the Library shows a copy this setup made. Check it there before decrypting it again."
+            text = "The app could not confirm whether \(app) was saved as the first decrypted app, but the Library shows a copy this setup made. Check it there before decrypting it again."
         case .unconfirmed(listed: false):
-            return "The app could not confirm whether \(app) was saved as the first decrypted app. Check the Library before decrypting it again."
+            text = "The app could not confirm whether \(app) was saved as the first decrypted app. Check the Library before decrypting it again."
         }
+        guard originalNotKept else { return text }
+        return text + (first == .saved
+            ? " Its encrypted original was not kept; decrypt it again from the Decrypt page if you want one."
+            : " The engine also noted that its encrypted original was not kept.")
     }
 
     /// What a setup that ended ready says: readiness, then the first app. `verified` is whether
     /// this setup's own journal recorded the verified model; without it the app says only that
     /// IPA Loom is ready.
-    static func message(app: String, first: FirstApp, verified: Bool) -> String {
-        (verified ? "The model is verified and IPA Loom is ready. " : "IPA Loom is ready. ") + firstAppText(app: app, first: first)
+    static func message(app: String, first: FirstApp, verified: Bool, originalNotKept: Bool = false) -> String {
+        (verified ? "The model is verified and IPA Loom is ready. " : "IPA Loom is ready. ")
+            + firstAppText(app: app, first: first, originalNotKept: originalNotKept)
     }
 
     /// A setup that exited without an error while the engine's own check did not give its
     /// ready answer: readiness, then the first app. `reading` is that check, nil when it could
     /// not be run. A problem the reading names is said as it is; otherwise the check's first
     /// line is quoted.
-    static func notReady(_ reading: HealthReading?, app: String, first: FirstApp) -> String {
+    static func notReady(_ reading: HealthReading?, app: String, first: FirstApp, originalNotKept: Bool = false) -> String {
         var text = "Setup ended without reporting an error, but IPA Loom is not ready to decrypt until the engine's own check confirms it. "
         if case .problem(let why) = reading?.health {
             text += why.hasSuffix(".") ? why : why + "."
@@ -256,7 +302,7 @@ enum SetupOutcome {
         } else {
             text += "The check could not be run."
         }
-        return text + " " + firstAppText(app: app, first: first) + " Open Setup & Health to check it."
+        return text + " " + firstAppText(app: app, first: first, originalNotKept: originalNotKept) + " Open Setup & Health to check it."
     }
 }
 
@@ -271,17 +317,28 @@ struct HealthReading: Equatable {
     static let noAnswerInTime = "The engine's check did not answer within \(Engine.checkLimit.components.seconds) seconds and was stopped."
 
     /// Reads `--doctor`. Ready only on the engine's whole positive answer: exit 0, and the
-    /// lines that are not blank are exactly `Ready` and then one that starts with
-    /// `Private data: `. Anything else (no output, another line before, between or after,
-    /// any other text) is not a confirmed ready. The same reading decides Setup's end and
-    /// Setup & Health.
-    static func read(code: Int32, output: String) -> HealthReading {
+    /// lines that are not blank are exactly `Ready` and then `Private data: ` followed by
+    /// `root`, the data folder this app reads, spelled as the engine spells it. Anything else
+    /// (no output, another line before, between or after, any other text, no folder or
+    /// another folder named) is not a confirmed ready. The folder the answer names is only
+    /// compared as text: nothing is looked at there. The same reading decides Setup's end
+    /// and Setup & Health.
+    static func read(code: Int32, output: String, root: String = Paths.dataRootPath) -> HealthReading {
         let lines = output.split(whereSeparator: \.isNewline).map(String.init)
         var reading = HealthReading(health: .ready, detail: lines.joined(separator: "\n"), blocked: nil)
         if code == 0 {
             let said = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
             let expected: [(String) -> Bool] = [{ $0 == "Ready" }, { $0.hasPrefix("Private data: ") }]
-            if said.count == expected.count, zip(said, expected).allSatisfy({ $1($0) }) { return reading }
+            if said.count == expected.count, zip(said, expected).allSatisfy({ $1($0) }) {
+                // The engine answered for the folder it uses. Ready is said only when that is
+                // the folder this app shows, or the app would be showing another one's state.
+                let named = String(said[1].dropFirst("Private data: ".count))
+                if named == root { return reading }
+                reading.health = .problem(named.trimmingCharacters(in: .whitespaces).isEmpty
+                    ? "The engine's check did not say which data folder it answered for, so it is not known to be the one this app reads (\(root))."
+                    : "The engine's check answered for another data folder (\(named)) than the one this app reads (\(root)).")
+                return reading
+            }
             if said.isEmpty {
                 reading.health = .problem(noAnswer)
             } else if let index = said.indices.first(where: { $0 >= expected.count || !expected[$0](said[$0]) }) {

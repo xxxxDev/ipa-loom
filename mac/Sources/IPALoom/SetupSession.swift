@@ -121,12 +121,14 @@ final class SetupSession: ObservableObject {
     @Published var modelVerified = false
     /// Whether the first result was saved, as the journal, its record and the file agree.
     var firstAppSaved: Bool { firstApp == .saved }
+    /// Whether the engine noted that the first app's encrypted original could not be kept.
+    @Published var originalNotKept = false
 
     /// What the page says once setup has ended.
     var resultText: String {
         switch state {
         case .running: return status
-        case .passed: return SetupOutcome.message(app: app.name, first: firstApp, verified: modelVerified)
+        case .passed: return SetupOutcome.message(app: app.name, first: firstApp, verified: modelVerified, originalNotKept: originalNotKept)
         case .cancelled: return SetupOutcome.cancelledClean
         case .failed(let reason): return reason
         }
@@ -360,15 +362,25 @@ final class SetupSession: ObservableObject {
                 let reading = await Engine.doctor()
                 let journal = Store.setupJournal()
                 let listing = Store.listRecords()
+                // The first app's file is read against its record once, off the main thread,
+                // for the one run this setup's journal names; the record has to be unchanged
+                // afterwards.
+                var confirmed: String?
+                if let first = SetupOutcome.first(journal: journal, request: request),
+                   let record = listing.records.first(where: { $0.id == first.run }), record.request == request, record.confirmed,
+                   await Store.deliveredOutput(of: record) != nil, Store.record(record.id) == record {
+                    confirmed = record.id
+                }
                 firstApp = SetupOutcome.firstApp(journal: journal, request: request, records: listing.records,
-                                                 outputExists: { Store.deliveredOutput(of: $0) != nil },
+                                                 outputExists: { $0.id == confirmed },
                                                  inLibrary: { Store.output(of: $0) != nil }, complete: listing.problems.isEmpty)
+                originalNotKept = SetupOutcome.originalNotKept(journal: journal, request: request, records: listing.records)
                 if reading?.health == .ready {
                     modelVerified = SetupOutcome.verified(journal: journal, request: request)
                     phase = SetupSession.phases.count + 1
                     state = .passed
                 } else {
-                    state = .failed(SetupOutcome.notReady(reading, app: app.name, first: firstApp))
+                    state = .failed(SetupOutcome.notReady(reading, app: app.name, first: firstApp, originalNotKept: originalNotKept))
                 }
                 onFinish?()
                 onFinish = nil
