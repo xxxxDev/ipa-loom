@@ -418,7 +418,7 @@ def link_all(strict=False):
     once every record has had its turn. With `strict`, a record that cannot be read is an
     error too, not a run to pass over.
     """
-    first = None
+    first, left = None, []
     for data in _records(strict):
         try:
             link(data)
@@ -427,8 +427,14 @@ def link_all(strict=False):
             # does not make a listing of every other run look failed. The command that
             # deletes a run, and the run that made the file, say so themselves.
             continue
+        except pinned.Unrestored as error:
+            # Every folder that did not get its mode back is named, not only the first.
+            left.extend(item for item in error.items if item not in left)
+            first = first or error
         except (OSError, ValueError) as error:
             first = first or error
+    if len(left) > 1 and isinstance(first, pinned.Unrestored):
+        raise pinned.Unrestored(left, first.during)
     if first:
         raise first
 
@@ -640,13 +646,26 @@ def _holding(work, data, own):
 
 
 def _release(theirs):
+    """Close what `_holding` left open. Every folder is closed, also when one of them could
+    not be given back the mode it had; that is then raised once all are closed, naming
+    every such folder."""
+    left, other = [], None
     for second, _, _ in theirs:
         folder = second
-        while folder is not None and folder.name != 'unlisting':
-            folder.close()
-            folder = folder.above
-        if folder is not None:
-            folder.close()
+        while folder is not None:
+            last = folder.name == 'unlisting'
+            try:
+                folder.close()
+            except pinned.Unrestored as error:
+                left.extend(item for item in error.items if item not in left)
+                other = other or error.during
+            except OSError as error:
+                other = other or error
+            folder = None if last else folder.above
+    if left:
+        raise pinned.Unrestored(left, other)
+    if other:
+        raise other
 
 
 KEPT = ('. It is not this run\'s file, and nothing was done to it. Move it where you want it, then run the same '
