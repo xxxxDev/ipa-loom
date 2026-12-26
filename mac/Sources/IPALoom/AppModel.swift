@@ -413,13 +413,13 @@ final class AppModel: ObservableObject {
 
     /// Asks first, then has the engine remove one run's files: the decrypted IPA, its name in
     /// the Apps folder, a kept encrypted original and the run's private logs. The run stays
-    /// in Activity.
+    /// in Activity. What the engine kept under Apps and said so is shown afterwards.
     func delete(_ record: RunRecord) {
         guard session?.isRunning != true, setup?.isRunning != true else { return }
         let ask = NSAlert()
         ask.alertStyle = .warning
         ask.messageText = "Delete \(record.displayName) \(record.app?.version ?? "")?"
-        ask.informativeText = "This removes the decrypted IPA from this Mac, and the same run's encrypted original and private logs. Its entry stays in Activity. This cannot be undone."
+        ask.informativeText = "This removes this run's decrypted IPA with its name in the Apps folder, a kept encrypted original and the run's private logs. A name in the Apps folder that the engine cannot show to be its own is kept, and you are told where it is. The run's entry stays in Activity. This cannot be undone."
         ask.addButton(withTitle: "Delete").hasDestructiveAction = true
         ask.addButton(withTitle: "Cancel")
         guard ask.runModal() == .alertFirstButtonReturn else { return }
@@ -431,8 +431,23 @@ final class AppModel: ObservableObject {
                 failed.messageText = "Deleting did not finish"
                 failed.informativeText = result?.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? "The engine could not be started."
                 failed.runModal()
+            } else if let output = result?.output, case let kept = Self.said(in: output), !kept.isEmpty {
+                let note = NSAlert()
+                note.messageText = "Deleted, and something was kept in your Apps folder"
+                note.informativeText = kept.joined(separator: "\n\n")
+                note.addButton(withTitle: "OK")
+                note.addButton(withTitle: "Show Apps Folder")
+                if note.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(Paths.apps) }
             }
         }
+    }
+
+    /// What the engine said beside the one line of JSON a deletion always prints. After a
+    /// deletion that ended well, that is what it kept under Apps and where.
+    static func said(in output: String) -> [String] {
+        output.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("{") }
     }
 
     func showDataFolder() {
